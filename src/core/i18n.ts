@@ -132,6 +132,10 @@ export interface Messages {
   /** Staging progress, shown on the attachment chip while the bytes travel. */
   attachReading: string;
   attachUploading: string;
+  /** Send was pressed while a file was still uploading; nothing was sent. */
+  attachPendingSend: string;
+  /** The attachment row's accessible name ("2 attachments"). */
+  attachmentCount: (count: number) => string;
   /** The attachment row inside a sent message. */
   attachmentsLabel: string;
   imageAttachment: string;
@@ -362,6 +366,8 @@ const EN: Messages = {
   attachFiles: "Add files",
   attachReading: "Reading",
   attachUploading: "Uploading",
+  attachPendingSend: "Still uploading that file. Send again when it lands.",
+  attachmentCount: (count) => `${count} ${count === 1 ? "attachment" : "attachments"}`,
   attachmentsLabel: "Attachments",
   imageAttachment: "Image",
   videoAttachment: "Video",
@@ -576,6 +582,8 @@ const ZH: Messages = {
   attachFiles: "添加文件",
   attachReading: "正在读取",
   attachUploading: "正在上传",
+  attachPendingSend: "附件还在上传，传完再发一次。",
+  attachmentCount: (count) => `${count} 个附件`,
   attachmentsLabel: "附件",
   imageAttachment: "图片",
   videoAttachment: "视频",

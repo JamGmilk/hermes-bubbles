@@ -8,16 +8,20 @@ import {
   classifyFile,
   formatBytes,
   hasFailed,
+  hasStaging,
   isPreviewable,
   MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENT_MIB,
+  mediaPathFor,
   messageAttachments,
   readyAttachments,
+  refPathOf,
   removeAttachment,
   screenFiles,
   splitAttachmentRefs,
   updateAttachment,
   type Attachment,
+  type MessageAttachment,
 } from "../src/core/attachments";
 
 function make(id: string, over: Partial<Attachment> = {}): Attachment {
@@ -219,6 +223,80 @@ describe("a sent message carries its attachments", () => {
     const split = splitAttachmentRefs("@file:notes.txt");
     expect(split.text).toBe("");
     expect(split.refs).toHaveLength(1);
+  });
+
+  it("recovers an image that was persisted AFTER the context footer", () => {
+    // The gateway appends `@image:<path>` to the already-expanded text, so the
+    // reference sits below `--- Attached Context ---`. Cutting the footer first
+    // (which is what this used to do) deleted every image from a reopened turn.
+    const stored =
+      "what colour is this\n\n@file:attachments/notes.txt\n\n--- Attached Context ---\n\n" +
+      "📄 @file:attachments/notes.txt (5 tokens)\n```\nprobe attachment\n\n```\n" +
+      "@image:C:\\Users\\Naimio\\AppData\\Local\\hermes\\images\\upload_ab12.png\n[screenshot]";
+    const split = splitAttachmentRefs(stored);
+    expect(split.text).toBe("what colour is this");
+    expect(split.refs.map((ref) => [ref.kind, ref.name])).toEqual([
+      ["file", "notes.txt"],
+      ["image", "upload_ab12.png"],
+    ]);
+  });
+
+  it("drops the store's `[screenshot]` stand-in once the image is recovered", () => {
+    const stored = "look\n@image:C:\\imgs\\a.png\n[screenshot]";
+    expect(splitAttachmentRefs(stored).text).toBe("look");
+    // Without a recovered image it is ordinary prose and stays.
+    expect(splitAttachmentRefs("what is this\n[screenshot]").text).toBe("what is this\n[screenshot]");
+  });
+
+  it("does not lift a `@file:` line out of the footer's file content", () => {
+    // The footer echoes the file's own bytes; a `@file:` line inside them is
+    // prose, not a second attachment.
+    const stored =
+      "look at this\n--- Attached Context ---\n```\n@file:not-a-reference.txt\n```";
+    expect(splitAttachmentRefs(stored).refs).toEqual([]);
+  });
+});
+
+describe("refPathOf / mediaPathFor", () => {
+  const image = (ref: string): MessageAttachment => ({ kind: "image", name: "x.png", ref });
+
+  it("accepts a Windows absolute path and a POSIX one", () => {
+    expect(refPathOf("@image:C:\\Users\\a\\upload_ab12.png")).toBe("C:\\Users\\a\\upload_ab12.png");
+    expect(refPathOf("@image:/home/u/.hermes/images/upload_ab12.png")).toBe(
+      "/home/u/.hermes/images/upload_ab12.png",
+    );
+  });
+
+  it("refuses a workspace-relative reference (no host path to read)", () => {
+    expect(refPathOf("@file:attachments/notes.txt")).toBeNull();
+    expect(refPathOf(undefined)).toBeNull();
+  });
+
+  it("asks for the host's bytes only for an image the route will serve", () => {
+    expect(mediaPathFor(image("@image:C:\\Users\\a\\upload_ab12.png"))).toBe(
+      "C:\\Users\\a\\upload_ab12.png",
+    );
+    // `/api/media` is extension-allowlisted; anything else would 415.
+    expect(mediaPathFor(image("@image:C:\\Users\\a\\notes.txt"))).toBeNull();
+    expect(mediaPathFor({ kind: "pdf", name: "a.pdf", ref: "@file:C:\\a\\a.pdf" })).toBeNull();
+  });
+
+  it("prefers a live object URL over the host path", () => {
+    expect(mediaPathFor({ kind: "image", name: "x.png", preview: "blob:http://localhost/1" })).toBeNull();
+  });
+});
+
+describe("hasStaging", () => {
+  it("is true while any file is still being read or uploaded", () => {
+    // The composer refuses a send on this: a staging file has no reference yet,
+    // so sending would deliver the words and drop the pick with no trace.
+    expect(hasStaging([make("a", { status: "ready" }), make("b", { status: "staging" })])).toBe(true);
+    expect(hasStaging([make("a", { status: "staging", phase: "uploading" })])).toBe(true);
+  });
+
+  it("is false once every pick settled, including errors", () => {
+    expect(hasStaging([make("a", { status: "ready" }), make("b", { status: "error" })])).toBe(false);
+    expect(hasStaging([])).toBe(false);
   });
 });
 

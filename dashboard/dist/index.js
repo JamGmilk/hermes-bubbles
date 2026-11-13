@@ -30,7 +30,11 @@ var HermesBubbles = (() => {
   function splitAttachmentRefs(text) {
     const cut = text.search(/\n+--- (?:Attached Context|Context Warnings) ---/);
     const body = cut >= 0 ? text.slice(0, cut) : text;
+    const footer = cut >= 0 ? text.slice(cut) : "";
     const refs = [];
+    const push = (kind, value) => {
+      if (!refs.some((ref) => ref.ref === `@${kind}:${value}`)) refs.push(refAttachment(kind, value));
+    };
     const kept = [];
     for (const line of body.split("\n")) {
       const match = /^@(file|image):(.+)$/.exec(line.trim());
@@ -38,17 +42,37 @@ var HermesBubbles = (() => {
         kept.push(line);
         continue;
       }
-      const raw = (match[2] ?? "").trim();
-      const value = /^[`"']/.test(raw) && raw.length > 1 && raw.at(-1) === raw[0] ? raw.slice(1, -1) : raw;
-      const kind = match[1] === "image" ? "image" : "file";
-      if (!refs.some((ref) => ref.ref === `@${kind}:${value}`)) refs.push(refAttachment(kind, value));
+      push(match[1] === "image" ? "image" : "file", unquoteRef(match[2] ?? ""));
     }
-    const cleaned = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+    for (const line of footer.split("\n")) {
+      const match = /^@image:(.+)$/.exec(line.trim());
+      if (match) push("image", unquoteRef(match[1] ?? ""));
+    }
+    const body2 = refs.some((ref) => ref.kind === "image") ? kept.filter((line) => !/^\[screenshot(?: detail=[a-z]+)?\]$/.test(line.trim())) : kept;
+    const cleaned = body2.join("\n").replace(/\n{3,}/g, "\n\n").trim();
     return { text: cleaned, refs };
+  }
+  function unquoteRef(raw) {
+    const value = raw.trim();
+    return /^[`"']/.test(value) && value.length > 1 && value.at(-1) === value[0] ? value.slice(1, -1) : value;
   }
   function refAttachment(kind, value) {
     const name = value.split(/[\\/]/).pop() || value;
     return { kind, name, ref: `@${kind === "image" ? "image" : "file"}:${value}` };
+  }
+  function refPathOf(ref) {
+    if (!ref) return null;
+    const match = /^@(?:file|image):(.+)$/.exec(ref);
+    if (!match) return null;
+    const value = unquoteRef(match[1] ?? "");
+    return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("/") ? value : null;
+  }
+  var MEDIA_SUFFIXES = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+  function mediaPathFor(item) {
+    if (item.kind !== "image") return null;
+    const path = refPathOf(item.ref);
+    if (!path || !MEDIA_SUFFIXES.test(path)) return null;
+    return path;
   }
   function attachmentPercent(item) {
     if (item.status !== "staging" || item.phase !== "reading") return null;
@@ -91,6 +115,9 @@ var HermesBubbles = (() => {
   }
   function updateAttachment(queue, id, patch) {
     return queue.map((item) => item.id === id ? { ...item, ...patch } : item);
+  }
+  function hasStaging(queue) {
+    return queue.some((item) => item.status === "staging");
   }
   function formatBytes(bytes) {
     if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
@@ -230,6 +257,8 @@ var HermesBubbles = (() => {
     attachFiles: "Add files",
     attachReading: "Reading",
     attachUploading: "Uploading",
+    attachPendingSend: "Still uploading that file. Send again when it lands.",
+    attachmentCount: (count) => `${count} ${count === 1 ? "attachment" : "attachments"}`,
     attachmentsLabel: "Attachments",
     imageAttachment: "Image",
     videoAttachment: "Video",
@@ -439,6 +468,8 @@ var HermesBubbles = (() => {
     attachFiles: "\u6DFB\u52A0\u6587\u4EF6",
     attachReading: "\u6B63\u5728\u8BFB\u53D6",
     attachUploading: "\u6B63\u5728\u4E0A\u4F20",
+    attachPendingSend: "\u9644\u4EF6\u8FD8\u5728\u4E0A\u4F20\uFF0C\u4F20\u5B8C\u518D\u53D1\u4E00\u6B21\u3002",
+    attachmentCount: (count) => `${count} \u4E2A\u9644\u4EF6`,
     attachmentsLabel: "\u9644\u4EF6",
     imageAttachment: "\u56FE\u7247",
     videoAttachment: "\u89C6\u9891",
@@ -2994,18 +3025,18 @@ ${body}`;
      */
     async send(text, attachments = []) {
       const trimmed = text.trim();
-      if (!trimmed && !attachments.length) return;
+      if (!trimmed && !attachments.length) return false;
       if (!this.state.activeKey) await this.newSession();
       const command = trimmed ? parseCommandInput(trimmed) : null;
       if (command) {
         await this.dispatchCommand(command.name, command.arg);
-        return;
+        return true;
       }
       const refs = attachments.map((item) => item.ref).filter((ref) => Boolean(ref));
       const modelText = refs.length ? `${trimmed}
 
 ${refs.join("\n")}`.trim() : trimmed;
-      await this.submitMessage(modelText, trimmed, attachments);
+      return this.submitMessage(modelText, trimmed, attachments);
     }
     /**
      * Run a slash command and apply its directive.
@@ -3065,7 +3096,7 @@ ${refs.join("\n")}`.trim() : trimmed;
      * mid-turn input is a correction, not an error.
      */
     async submitMessage(message, display, attachments = []) {
-      if (!message.trim() && !attachments.length) return;
+      if (!message.trim() && !attachments.length) return false;
       const runtimeId = await this.ensureSession();
       if (!runtimeId) throw new Error(messagesFor(this.locale).sessionNotReady);
       const wasRunning = activeTimeline(this.state).meta.running;
@@ -3082,6 +3113,7 @@ ${refs.join("\n")}`.trim() : trimmed;
         else if (status === "redirected") this.notice(t.redirected, "info");
         else if (status === "queued") this.notice(t.queued, "info");
       }
+      return true;
     }
     // ── per-message actions ──────────────────────────────────────────────────
     /**
@@ -4636,11 +4668,13 @@ ${refs.join("\n")}`.trim() : trimmed;
       "div",
       {
         className: props.alignEnd ? "hb-msg-atts hb-msg-atts-end" : "hb-msg-atts",
-        "data-hb": "message-attachments"
+        "data-hb": "message-attachments",
+        "aria-label": t.attachmentCount(props.items.length)
       },
       ...props.items.map((item, index) => {
         const tile = isPreviewable(item.kind);
         const label = item.name || kindLabel(item, t);
+        const hostPath = item.preview ? null : mediaPathFor(item);
         return React.createElement(
           "div",
           {
@@ -4657,7 +4691,7 @@ ${refs.join("\n")}`.trim() : trimmed;
             // the whole clip; no controls — this is a thumbnail, not a player.
             React.createElement("video", { src: item.preview, preload: "metadata", muted: true }),
             React.createElement("span", { className: "hb-msg-att-play" }, Icon(sdk, { name: "video", size: 14 }))
-          ) : React.createElement(
+          ) : hostPath ? React.createElement(MediaThumb, { sdk, path: hostPath, label }) : React.createElement(
             "span",
             { className: "hb-msg-att-glyph" },
             Icon(sdk, { name: kindIcon(item.kind), size: 15 })
@@ -4669,6 +4703,32 @@ ${refs.join("\n")}`.trim() : trimmed;
           )
         );
       })
+    );
+  }
+  function MediaThumb({ sdk, path, label }) {
+    const { React } = sdk;
+    const { useEffect, useState } = sdk.hooks;
+    const [src, setSrc] = useState(null);
+    useEffect(() => {
+      let live = true;
+      sdk.fetchJSON(`/api/media?path=${encodeURIComponent(path)}`).then((reply) => {
+        if (live && reply?.data_url) setSrc(reply.data_url);
+      }).catch(() => {
+      });
+      return () => {
+        live = false;
+      };
+    }, [sdk, path]);
+    return React.createElement(
+      "span",
+      { className: "hb-msg-att-host" },
+      React.createElement("span", { className: "hb-msg-att-glyph" }, Icon(sdk, { name: "image", size: 15 })),
+      src ? React.createElement("img", {
+        className: "hb-msg-att-image hb-msg-att-host-image",
+        src,
+        alt: label,
+        "data-hb": "attachment-thumb"
+      }) : null
     );
   }
 
@@ -5875,6 +5935,10 @@ ${refs.join("\n")}`.trim() : trimmed;
       const value = text.trim();
       const ready = messageAttachments(props.attachments);
       if (!value && !ready.length) return;
+      if (hasStaging(props.attachments)) {
+        props.onError(t.attachPendingSend);
+        return;
+      }
       setText("");
       setCaret(0);
       setMenuDismissed(false);
@@ -5938,6 +6002,7 @@ ${refs.join("\n")}`.trim() : trimmed;
     );
     const readyCount = props.attachments.filter((item) => item.status === "ready").length;
     const canSend = (Boolean(text.trim()) || readyCount > 0) && props.connected;
+    const uploading = hasStaging(props.attachments);
     const chips = metricChips(props.usage, t);
     const tone = pressureTone(null);
     const contextChip = chips.find((c) => c.key === "context");
@@ -6238,10 +6303,11 @@ ${refs.join("\n")}`.trim() : trimmed;
               {
                 type: "button",
                 disabled: !canSend,
-                title: props.running ? t.insert : t.send,
-                "aria-label": props.running ? t.insert : t.send,
+                title: uploading ? t.attachPendingSend : props.running ? t.insert : t.send,
+                "aria-label": uploading ? t.attachPendingSend : props.running ? t.insert : t.send,
                 "data-hb": "primary-action",
-                className: "hb-composer-btn hb-round-btn hb-round-send",
+                "data-uploading": uploading ? "true" : "false",
+                className: uploading ? "hb-composer-btn hb-round-btn hb-round-send hb-round-busy" : "hb-composer-btn hb-round-btn hb-round-send",
                 style: {
                   background: props.running ? "var(--color-muted)" : "var(--color-primary)",
                   color: props.running ? "var(--color-card-foreground)" : "var(--color-primary-foreground)",
@@ -8407,7 +8473,8 @@ ${refs.join("\n")}`.trim() : trimmed;
         setEditing(null);
         stickToBottom();
         const run = target ? controller.editAndResend(target.itemId, text) : controller.send(text, attachments2);
-        run.then(() => {
+        run.then((sent) => {
+          if (sent === false) return;
           setAttachments([]);
         }).catch((err) => setError(err instanceof Error ? err.message : String(err)));
       },

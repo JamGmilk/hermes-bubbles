@@ -651,7 +651,10 @@ export function ChatPage({ sdk }: { sdk: HermesPluginSdk }) {
         ? controller.editAndResend(target.itemId, text)
         : controller.send(text, attachments);
       run
-        .then(() => {
+        .then((sent) => {
+          // Keep the tray when nothing was sent (a file still uploading, an
+          // empty turn): clearing it there would silently throw the pick away.
+          if (sent === false) return;
           // The bubble already holds its own snapshot of these, so the object
           // URLs are not revoked here: revoking would blank the thumbnails the
           // transcript is still drawing.

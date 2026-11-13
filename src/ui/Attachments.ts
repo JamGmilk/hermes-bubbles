@@ -11,15 +11,17 @@
  *   - a local pick has an object URL (`preview`), so image and video both get a
  *     real thumbnail;
  *   - a transcript read back from the store has refs and names but no pixels —
- *     the gateway keeps the upload on the host, and `/api/media` only serves
- *     image suffixes out of the profile's media roots. So those render as a
- *     labelled tile with their kind glyph, not as a broken <img>.
+ *     the gateway keeps the upload on the host. An IMAGE carries an absolute
+ *     host path in its ref and `GET /api/media?path=` will hand those bytes
+ *     back, so it gets a real thumbnail; anything else (a PDF, a video, a
+ *     workspace-relative `@file:`) renders as a labelled tile with its glyph.
  */
 
 import {
   attachmentPercent,
   formatBytes,
   isPreviewable,
+  mediaPathFor,
   type Attachment,
   type MessageAttachment,
 } from "../core/attachments";
@@ -167,10 +169,14 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
     {
       className: props.alignEnd ? "hb-msg-atts hb-msg-atts-end" : "hb-msg-atts",
       "data-hb": "message-attachments",
+      "aria-label": t.attachmentCount(props.items.length),
     },
     ...props.items.map((item, index) => {
       const tile = isPreviewable(item.kind);
       const label = item.name || kindLabel(item, t);
+      // A live send has its own object URL; a transcript read back from the
+      // store does not, and an image's host path is the only way to its pixels.
+      const hostPath = item.preview ? null : mediaPathFor(item);
       return React.createElement(
         "div",
         {
@@ -191,11 +197,13 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
                 React.createElement("video", { src: item.preview, preload: "metadata", muted: true }),
                 React.createElement("span", { className: "hb-msg-att-play" }, Icon(sdk, { name: "video", size: 14 })),
               )
-            : React.createElement(
-                "span",
-                { className: "hb-msg-att-glyph" },
-                Icon(sdk, { name: kindIcon(item.kind), size: 15 }),
-              ),
+            : hostPath
+              ? React.createElement(MediaThumb, { sdk, path: hostPath, label })
+              : React.createElement(
+                  "span",
+                  { className: "hb-msg-att-glyph" },
+                  Icon(sdk, { name: kindIcon(item.kind), size: 15 }),
+                ),
         tile
           ? null
           : React.createElement(
@@ -205,5 +213,57 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
             ),
       );
     }),
+  );
+}
+
+/**
+ * A thumbnail fetched from the host.
+ *
+ * A reopened transcript names an image by absolute path and nothing else — the
+ * object URL died with the page. `/api/media` is the gateway's own route for
+ * exactly this (auth-gated, restricted to its media roots and to image
+ * suffixes), and it answers with a `data_url` rather than the bytes, because the
+ * route itself sits behind the session-token gate: a bare `<img src>` has no
+ * way to carry the token and gets a 401. So the fetch goes through
+ * `SDK.fetchJSON` (which injects the credential) and the data URL becomes the
+ * src.
+ *
+ * The glyph stays mounted underneath until the bytes arrive, which is also the
+ * failure path: a 403/404 leaves the labelled tile in place rather than an empty
+ * square.
+ */
+function MediaThumb({ sdk, path, label }: { sdk: HermesPluginSdk; path: string; label: string }) {
+  const { React } = sdk;
+  const { useEffect, useState } = sdk.hooks;
+  const [src, setSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    sdk
+      .fetchJSON<{ data_url?: string }>(`/api/media?path=${encodeURIComponent(path)}`)
+      .then((reply) => {
+        if (live && reply?.data_url) setSrc(reply.data_url);
+      })
+      .catch(() => {
+        // The media root may have been cleaned out from under the row; the
+        // glyph already on screen is the fallback.
+      });
+    return () => {
+      live = false;
+    };
+  }, [sdk, path]);
+
+  return React.createElement(
+    "span",
+    { className: "hb-msg-att-host" },
+    React.createElement("span", { className: "hb-msg-att-glyph" }, Icon(sdk, { name: "image", size: 15 })),
+    src
+      ? React.createElement("img", {
+          className: "hb-msg-att-image hb-msg-att-host-image",
+          src,
+          alt: label,
+          "data-hb": "attachment-thumb",
+        })
+      : null,
   );
 }

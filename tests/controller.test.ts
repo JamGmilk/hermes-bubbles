@@ -193,8 +193,18 @@ describe("sending", () => {
 
   it("ignores an empty send", async () => {
     const { controller, socket } = await connectAndOpen();
-    await controller.send("   ");
+    const sent = await controller.send("   ");
+    // `false` is what tells the page NOT to clear the composer's tray.
+    expect(sent).toBe(false);
     expect(socket.frames().some((f) => f.method === "prompt.submit")).toBe(false);
+  });
+
+  it("reports a real turn as sent", async () => {
+    const { controller, socket } = await connectAndOpen();
+    const sending = controller.send("你好");
+    await tick();
+    socket.replyTo("prompt.submit", { status: "streaming" });
+    expect(await sending).toBe(true);
   });
 
   it("carries the attachment into the bubble and its file ref into the prompt", async () => {

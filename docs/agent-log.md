@@ -2,6 +2,16 @@
 
 Hermes 与 OpenCode 共用。开工先读最近 5 条，收工在「当前占用」下方追加一条。
 
+## 2026-11-13 16:50 · hermes · 附件可视反馈：上传中不许发、图片重开会话能恢复
+
+- 需求（用户原话）：添加附件发送后，消息里完全不显示附件信息（即使添加成功），希望有可视的反馈。
+- **根因一（最像「加了附件却没反应」的那条）**：附件还在 staging（读盘 / RPC 上传）时按发送，`messageAttachments()` 只快照 `ready` 的条目 → 快照为空 → 气泡没有附件行；而 `ChatPage.onSend` 在 promise resolve 后无条件 `setAttachments([])`，托盘一起被清掉。文字照常发出，文件静默消失，连一条提示都没有。真机复现：3 MB 文件，托盘 `data-status=staging`，点发送后 `message-attachments` 数 = 0、托盘 = 0、页面上无任何提示。
+- **根因二（重开会话后图片永久丢失）**：0.22.5 把图片 ref 持久化在 `--- Attached Context ---` **页脚之后**（`tui_gateway/session_history.py::_build_persist_message_with_image_refs` 作用在已展开的文本上）。`splitAttachmentRefs` 先按页脚切掉再找 ref，于是 `@image:` 全被丢掉，只剩 `@file:` 能回来。另外 `[screenshot]`（会话库对内联图片的占位投影）会漏进正文。
+- 修法：`core/attachments.ts` 新增 `hasStaging()` / `refPathOf()` / `mediaPathFor()`；`splitAttachmentRefs` 从页脚里**只**捞 `@image:` 行，并在确实捞到图片时删掉 `[screenshot]` 占位行（用户自己打的不会被吃）。Composer 在 `hasStaging()` 时拒发并提示（新 i18n `attachPendingSend`），发送按钮 `data-uploading="true"` + `hb-round-busy` 脉冲（`prefers-reduced-motion` 下静止）。`controller.send()` 改签名返回 `boolean`（`false` = 什么都没发），`ChatPage.onSend` 据此**不再清空托盘**。
+- 图片像素恢复：`GET /api/media?path=<绝对主机路径>` → `{data_url}`。该路由在鉴权门后，`<img src>` 直连 401，必须走 `SDK.fetchJSON`；`ui/Attachments.ts` 的 `MediaThumb` 异步取回 data URL，取不到时保留下面的 glyph 占位（不会出现破图方块）。
+- 验收：`tsc` 干净；`vitest` **700 passed / 33 文件**（attachments 新增 9 条：页脚后取图、`[screenshot]`、`refPathOf`/`mediaPathFor`、`hasStaging`）；controller 新增 2 条（`send()` 的 true/false）；`audit-classes` 281/281；真页面（临时 HERMES_HOME + 回环 9121，用户的 9119 未启未停未改，结束已 kill）跑 `verify-attachments.mjs` **16/16**（图片那条按后端是否持久化 ref 归为 SKIP，逻辑本身由单测覆盖）。
+- 遗留：网关**是否**把 `@image:` 写进 user 行取决于当轮走的视觉路径——本机同一条消息两次跑，一次有 `@image:`（能恢复缩略图），一次只有纯文本（跳过断言）。这是后端决定，插件不能假设它一定在，所以 e2e 里那条改成条件断言。
+
 ## 2026-11-13 11:22 · hermes · 历史面板：挡掉定时任务的会话，时间戳不再全显示 just now
 
 - 需求（用户两条）：① 定时任务拉起的 automation 会话以「未命名对话」出现在历史列表，而且每轮询一次新增一个；② 每次新开仪表盘，列表里每个会话都显示 just now。

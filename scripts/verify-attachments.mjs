@@ -270,10 +270,14 @@ try {
       for (const row of rows) {
         const atts = row.querySelector('[data-hb="message-attachments"]');
         if (!atts) continue;
+        const tiles = [...atts.querySelectorAll('[data-hb="message-attachment"]')];
+        const thumb = atts.querySelector('[data-hb="attachment-thumb"]');
         return {
-          names: [...atts.querySelectorAll('[data-hb="message-attachment"]')].map((t) =>
-            (t.querySelector('.hb-msg-att-name')?.textContent ?? "").trim(),
-          ),
+          names: tiles.map((t) => (t.querySelector('.hb-msg-att-name')?.textContent ?? "").trim()),
+          kinds: tiles.map((t) => t.getAttribute("data-kind")),
+          // The image's pixels come back over the authenticated /api/media route,
+          // not as a bare <img src> (which the gate answers with 401).
+          thumb: thumb ? { loaded: thumb.complete && thumb.naturalWidth > 0 } : null,
           text: (row.querySelector('.hb-bubble-text')?.textContent ?? "").trim(),
         };
       }
@@ -284,6 +288,37 @@ try {
     "a reopened session keeps the file attachment (and no @file in the prose)",
     restored !== null && restored.names.some((n) => n.includes("probe-notes")) && !restored.text.includes("@file:"),
     JSON.stringify(restored),
+  );
+  // The image half of the same turn: when the gateway persisted it, the ref sits
+  // AFTER the `--- Attached Context ---` footer (so it used to be dropped with
+  // the footer and the picture vanished from every reopened session).
+  //
+  // Whether the ref is persisted at all is the BACKEND's call (it depends on the
+  // model's vision path), so a run where the row came back text-only is reported
+  // as a skip: asserting it would make this suite red for a gateway decision the
+  // plugin does not control. The projection itself is covered by
+  // `tests/attachments.test.ts` ("recovers an image that was persisted AFTER the
+  // context footer").
+  if (restored?.kinds?.includes("image")) {
+    check(
+      "a reopened session still shows the attached image",
+      true,
+      JSON.stringify(restored.kinds),
+    );
+    check(
+      "the reopened image renders real pixels (via /api/media)",
+      restored?.thumb?.loaded === true,
+      JSON.stringify(restored?.thumb),
+    );
+  } else {
+    console.log("SKIP  a reopened image (the gateway persisted no @image ref this run)");
+  }
+  // `[screenshot]` is the store's stand-in for an inlined image part; it must not
+  // leak into the caption now that the image is projected as a tile.
+  check(
+    "the store's [screenshot] stand-in stays out of the prose",
+    !(restored?.text ?? "").includes("[screenshot]"),
+    JSON.stringify(restored?.text?.slice(0, 80)),
   );
   await shot("32-reloaded-attachments");
 

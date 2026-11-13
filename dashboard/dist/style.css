@@ -2826,6 +2826,49 @@ div:hover > .hb-row-tools,
   min-width: 0;
 }
 
+/*
+ * An image re-read from the host (a reopened transcript). The glyph sits
+ * underneath as a placeholder and the image covers it once it has decoded — so
+ * a transcript whose photo is gone from disk keeps the labelled tile instead of
+ * showing a broken-image box.
+ */
+.hb-msg-att-host {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.hb-msg-att-host > .hb-msg-att-glyph {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hb-msg-att-host-image {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: transparent;
+}
+
+/* The send button while a file is still on the wire: same control, visibly
+ * busy. Sending is refused in `Composer::submit`, so the button has to look
+ * like it is waiting rather than look pressable and do nothing. */
+.hb-round-busy {
+  cursor: progress;
+  animation: hb-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes hb-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
 /* ── motion ───────────────────────────────────────────────────────────────── */
 
 @keyframes hb-fade-in {
@@ -3120,6 +3163,7 @@ div:hover > .hb-row-tools,
   .hb-fab-dot,
   .hb-act-dot,
   .hb-att-phase::after,
+  .hb-round-busy,
   .hb-att-bar-indeterminate::after {
     animation: none;
   }

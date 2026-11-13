@@ -567,11 +567,14 @@ export class ChatController {
    * A leading `/` is a command, not a message: it goes through
    * `command.dispatch` and the reply's `type` decides what happens next.
    */
-  async send(text: string, attachments: readonly MessageAttachment[] = []): Promise<void> {
+  async send(text: string, attachments: readonly MessageAttachment[] = []): Promise<boolean> {
     const trimmed = text.trim();
     // A photo with no caption is a normal thing to send: the turn is the
     // attachment. Text-only sends keep their old guard.
-    if (!trimmed && !attachments.length) return;
+    // `false` means "nothing was sent", which is what the page needs to know
+    // before it clears the composer's tray: clearing on a refused send threw the
+    // user's pick away with no trace.
+    if (!trimmed && !attachments.length) return false;
 
     // With every tab closed there is no session to attach to. The composer stays
     // live in that state (a dashboard with no chat open is not a dead input box),
@@ -581,7 +584,7 @@ export class ChatController {
     const command = trimmed ? parseCommandInput(trimmed) : null;
     if (command) {
       await this.dispatchCommand(command.name, command.arg);
-      return;
+      return true;
     }
 
     // `file.attach` stages the bytes in the session workspace and hands back an
@@ -591,7 +594,7 @@ export class ChatController {
     // to the MODEL text, never to what the bubble shows.
     const refs = attachments.map((item) => item.ref).filter((ref): ref is string => Boolean(ref));
     const modelText = refs.length ? `${trimmed}\n\n${refs.join("\n")}`.trim() : trimmed;
-    await this.submitMessage(modelText, trimmed, attachments);
+    return this.submitMessage(modelText, trimmed, attachments);
   }
 
   /**
@@ -661,8 +664,8 @@ export class ChatController {
     message: string,
     display: string,
     attachments: readonly MessageAttachment[] = [],
-  ): Promise<void> {
-    if (!message.trim() && !attachments.length) return;
+  ): Promise<boolean> {
+    if (!message.trim() && !attachments.length) return false;
     const runtimeId = await this.ensureSession();
     if (!runtimeId) throw new Error(messagesFor(this.locale).sessionNotReady);
     const wasRunning = activeTimeline(this.state).meta.running;
@@ -683,6 +686,7 @@ export class ChatController {
       else if (status === "redirected") this.notice(t.redirected, "info");
       else if (status === "queued") this.notice(t.queued, "info");
     }
+    return true;
   }
 
   // ── per-message actions ──────────────────────────────────────────────────

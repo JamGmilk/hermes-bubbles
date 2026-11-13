@@ -15,7 +15,7 @@
  */
 
 import type { Attachment, MessageAttachment, Rejection } from "../core/attachments";
-import { messageAttachments, screenFiles } from "../core/attachments";
+import { hasStaging, messageAttachments, screenFiles } from "../core/attachments";
 import { fitComposerHeight } from "../core/autosize";
 import { SESSION_CONTEXT_MIME, insertContext } from "../core/context";
 import { metricChips, pressureTone } from "../core/metrics";
@@ -293,6 +293,13 @@ export function Composer(props: ComposerProps) {
     // nothing to say AND nothing to show.
     const ready = messageAttachments(props.attachments);
     if (!value && !ready.length) return;
+    // A file whose bytes are still travelling has no reference yet, so sending
+    // now would deliver the words and drop the file with no trace. Say so
+    // rather than clearing the tray under it.
+    if (hasStaging(props.attachments)) {
+      props.onError(t.attachPendingSend);
+      return;
+    }
     setText("");
     setCaret(0);
     setMenuDismissed(false);
@@ -363,6 +370,12 @@ export function Composer(props: ComposerProps) {
 
   const readyCount = props.attachments.filter((item) => item.status === "ready").length;
   const canSend = (Boolean(text.trim()) || readyCount > 0) && props.connected;
+  /**
+   * A file still travelling. The send button says so instead of looking idle:
+   * clicking it is refused (see `submit`), so the one control the user reaches
+   * for has to explain the refusal before they press it.
+   */
+  const uploading = hasStaging(props.attachments);
   const chips = metricChips(props.usage, t);
   const tone = pressureTone(null);
   const contextChip = chips.find((c) => c.key === "context");
@@ -692,10 +705,13 @@ export function Composer(props: ComposerProps) {
             {
               type: "button",
               disabled: !canSend,
-              title: props.running ? t.insert : t.send,
-              "aria-label": props.running ? t.insert : t.send,
+              title: uploading ? t.attachPendingSend : props.running ? t.insert : t.send,
+              "aria-label": uploading ? t.attachPendingSend : props.running ? t.insert : t.send,
               "data-hb": "primary-action",
-              className: "hb-composer-btn hb-round-btn hb-round-send",
+              "data-uploading": uploading ? "true" : "false",
+              className: uploading
+                ? "hb-composer-btn hb-round-btn hb-round-send hb-round-busy"
+                : "hb-composer-btn hb-round-btn hb-round-send",
               style: {
                 background: props.running ? "var(--color-muted)" : "var(--color-primary)",
                 color: props.running ? "var(--color-card-foreground)" : "var(--color-primary-foreground)",

@@ -325,8 +325,11 @@
 - **图片**（`image.attach_bytes`）由网关自己排队（`session["attached_images"]`），下一轮自动折进 prompt，客户端**不需要**把引用写进文本。`image.detach` 按主机路径撤销排队。
 - **其它文件**（`file.attach`）只是把字节落进 `<session home>/attachments/` 并回一个 `@file:<workspace 相对路径>`。**模型看不到它，除非这段 `@file:` 出现在 `prompt.submit` 的 `text` 里**——所以插件把它追加在正文之后发送（`controller.send` 的 `modelText`），气泡上仍只显示用户写的句子。
 - 发送后 `messages.content` 里会留下三段东西：`正文` + `@file:…` + `--- Attached Context ---` 页脚（`agent/context_references.py` 展开引用时写入，含整份文件内容与 token 计数）。页脚是给模型看的，桌面端 `title_generator` 也把它切掉。重开会话时 `core/attachments.ts::splitAttachmentRefs` 把前两段还原成「附件行 + 正文」，页脚丢弃——**不要**把它当聊天内容渲染。
+- **图片的 ref 落在页脚之后**（0.22.5 实测，`tui_gateway/session_history.py::_build_persist_message_with_image_refs`）：持久化的 user 行形如 `正文` + `@file:…` + `--- Attached Context ---` 页脚 + `@image:<绝对主机路径>` + `[screenshot]`。所以「先按页脚切掉再找 ref」会把图片全删掉——`splitAttachmentRefs` 现在从页脚里**只**捞 `@image:` 行，正文里才捞 `@file:`。`[screenshot]` 是会话库对内联图片占位符的投影，既然图片已经作为附件行存在，它也一并丢弃。**「图片的 ref 是否被持久化」是后端的决定**（取决于当轮走的视觉路径），插件不能假设它一定在。
+- **重新取回图片像素**：`GET /api/media?path=<主机绝对路径>` → `{data_url}`。要求路径落在 `<HERMES_HOME>/images`、`/screenshots`、`/cache` 之内，后缀在图片白名单内，且有大小上限；路由本身**在鉴权门后面**，所以 `<img src>` 直连会得到 401，必须走 `SDK.fetchJSON`（它带凭据）。气泡用它把重开会话里的图片还原成缩略图。
 - **视频没有专门的 RPC**：`video/*` 与普通文件一样走 `file.attach`，因此重开会话只能拿回文件名，没有缩略图（本地刚发的那一版有 object URL）。
 - **上传进度**：attach 走 JSON-RPC，单帧、**没有进度通道**。能测的只有「把 File 读成 base64」这一段（插件按 512 KiB 分片读并上报百分比），之后的 RPC 阶段只能说「正在上传」。远端仪表盘上耗时的正是后者，所以两段要分开显示，不要给一个假百分比。
+- **还在 staging 的附件不能发**：它没有 `ref_text`，此时 `prompt.submit` 会送达文字、丢掉文件，而且界面上没有任何痕迹。`hasStaging()` 为此存在：Composer 拒发并提示，发送按钮同时显示忙碌态；`controller.send()` 返回 `false` 告诉页面**不要**清空托盘。
 
 ### 多会话
 

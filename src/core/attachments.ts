@@ -97,7 +97,19 @@ export function messageAttachments(queue: readonly Attachment[]): MessageAttachm
 export function splitAttachmentRefs(text: string): { text: string; refs: MessageAttachment[] } {
   const cut = text.search(/\n+--- (?:Attached Context|Context Warnings) ---/);
   const body = cut >= 0 ? text.slice(0, cut) : text;
+  // An attached IMAGE is persisted as `@image:<path>` APPENDED AFTER that
+  // footer (`tui_gateway/session_history.py::_build_persist_message_with_image_refs`
+  // runs on the already-expanded text), so dropping everything past the footer
+  // deleted every image from a reopened session. Only `@image:` lines are read
+  // back out of the footer: it is otherwise the file's own content, where a
+  // `@file:` line would be prose rather than a reference.
+  const footer = cut >= 0 ? text.slice(cut) : "";
   const refs: MessageAttachment[] = [];
+  const push = (kind: AttachmentKind, value: string) => {
+    // The same reference can appear twice (the token, then the projection of an
+    // image); one attachment is one row.
+    if (!refs.some((ref) => ref.ref === `@${kind}:${value}`)) refs.push(refAttachment(kind, value));
+  };
   const kept: string[] = [];
   for (const line of body.split("\n")) {
     const match = /^@(file|image):(.+)$/.exec(line.trim());
@@ -105,21 +117,68 @@ export function splitAttachmentRefs(text: string): { text: string; refs: Message
       kept.push(line);
       continue;
     }
-    const raw = (match[2] ?? "").trim();
-    const value = /^[`"']/.test(raw) && raw.length > 1 && raw.at(-1) === raw[0] ? raw.slice(1, -1) : raw;
-    const kind: AttachmentKind = match[1] === "image" ? "image" : "file";
-    // The same reference can appear twice (the token, then the projection of an
-    // image); one attachment is one row.
-    if (!refs.some((ref) => ref.ref === `@${kind}:${value}`)) refs.push(refAttachment(kind, value));
+    push(match[1] === "image" ? "image" : "file", unquoteRef(match[2] ?? ""));
   }
-  const cleaned = kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  for (const line of footer.split("\n")) {
+    const match = /^@image:(.+)$/.exec(line.trim());
+    if (match) push("image", unquoteRef(match[1] ?? ""));
+  }
+  // `[screenshot]` is the session store's stand-in for an inlined image part
+  // (`tui_gateway/session_history.py`): it describes the SAME attachment the refs
+  // above already name, so it must not survive into the bubble as prose. Dropped
+  // only when an image was actually recovered — a user who typed it keeps it.
+  const body2 = refs.some((ref) => ref.kind === "image")
+    ? kept.filter((line) => !/^\[screenshot(?: detail=[a-z]+)?\]$/.test(line.trim()))
+    : kept;
+  const cleaned = body2.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   return { text: cleaned, refs };
+}
+
+/** A reference value, unquoted (`format_reference_value` quotes paths with spaces). */
+function unquoteRef(raw: string): string {
+  const value = raw.trim();
+  return /^[`"']/.test(value) && value.length > 1 && value.at(-1) === value[0] ? value.slice(1, -1) : value;
 }
 
 function refAttachment(kind: AttachmentKind, value: string): MessageAttachment {
   const name = value.split(/[\\/]/).pop() || value;
   return { kind, name, ref: `@${kind === "image" ? "image" : "file"}:${value}` };
 }
+
+/**
+ * The host path a reference points at, when it is an absolute one.
+ *
+ * A stored `@file:` reference is workspace-relative (`file.attach` returns
+ * `@file:attachments/notes.txt`), but an image is projected by the gateway as
+ * an absolute path — and only that one can be re-read from disk.
+ */
+export function refPathOf(ref: string | undefined): string | null {
+  if (!ref) return null;
+  const match = /^@(?:file|image):(.+)$/.exec(ref);
+  if (!match) return null;
+  const value = unquoteRef(match[1] ?? "");
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("/") ? value : null;
+}
+
+/** Extensions `GET /api/media` will serve (`hermes_cli/web_routers/files.py`). */
+const MEDIA_SUFFIXES = /\.(png|jpe?g|gif|webp|bmp|avif|svg)$/i;
+
+/**
+ * The path to ask `/api/media` for, or null when this attachment cannot be
+ * re-read.
+ *
+ * A reopened transcript has no object URL — the pixels live on the host. The
+ * gateway exposes them at `/api/media?path=`, restricted to its own media roots
+ * and to image suffixes, so a transcript that came back with an absolute image
+ * path can render a real thumbnail instead of a filename.
+ */
+export function mediaPathFor(item: MessageAttachment): string | null {
+  if (item.kind !== "image") return null;
+  const path = refPathOf(item.ref);
+  if (!path || !MEDIA_SUFFIXES.test(path)) return null;
+  return path;
+}
+
 
 /**
  * The percent to draw for a staging attachment, or null when it is unknown.
@@ -214,6 +273,17 @@ export function updateAttachment(
 /** True when every staged attachment finished (or none are staged). */
 export function allSettled(queue: readonly Attachment[]): boolean {
   return queue.every((item) => item.status !== "staging");
+}
+
+/**
+ * True when a file is still travelling.
+ *
+ * A staging file has no reference yet, so a send now would deliver the words and
+ * lose the file. The composer refuses on this and says why; the button reads it
+ * to look busy instead of idle.
+ */
+export function hasStaging(queue: readonly Attachment[]): boolean {
+  return queue.some((item) => item.status === "staging");
 }
 
 /** Only `ready` attachments can be sent; staging ones would arrive without a reference. */
