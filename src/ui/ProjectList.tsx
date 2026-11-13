@@ -139,7 +139,7 @@ export function ProjectList(props: ProjectListProps) {
       React.createElement(
         "span",
         { className: "hb-proj-session-time", style: { color: "var(--color-muted-foreground)" } },
-        relativeTime(lastActiveOf(row), sdk, props.locale),
+        relativeTime(lastActiveOf(row), props.locale),
       ),
     );
   };

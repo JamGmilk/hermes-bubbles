@@ -27,6 +27,7 @@ import { EventDedupe } from "../core/dedupe";
 import { sessionContextBlock, type ContextBlock, type ContextSourceMessage } from "../core/context";
 import { messagesFor, normalizeLocale, type Locale } from "../core/i18n";
 import { editTargetFor, retitleStoredSession } from "../core/sessions";
+import { recentSessions } from "../core/listing";
 import { reduceEvent, type GatewayEvent } from "../core/reduce";
 import {
   ackUserInActive,
@@ -467,14 +468,39 @@ export class ChatController {
     this.setState(closeTab(this.state, key));
   }
 
-  /** Stored sessions for the sidebar. */
+  /**
+   * Stored sessions for the sidebar: human conversations only.
+   *
+   * Automation rows (`cron` above all) are filtered out client-side, because
+   * `session.list` does not drop them (see `core/listing.ts`): a five-minute
+   * polling job otherwise adds one untitled conversation to the panel every
+   * five minutes, which is what a scheduled job is not.
+   *
+   * The over-fetch is the point of `limit * 3`: rows are removed AFTER the
+   * gateway pages, so asking for exactly `limit` would let machinery eat the
+   * visible slots (on this machine roughly a third of a 45-row page).
+   *
+   * `includeAutomation` is for callers looking a row up BY ID rather than
+   * listing for a human — the delete confirmation. Filtering there would narrow
+   * the search and report "gone" for a row that is merely automation-sourced.
+   */
   async listSessions(
     limit = 40,
-  ): Promise<{ id: string; title: string; preview: string; started_at: number; message_count: number }[]> {
+    options: { includeAutomation?: boolean } = {},
+  ): Promise<{ id: string; title: string; preview: string; started_at: number; message_count: number; source?: string }[]> {
+    const asked = options.includeAutomation ? limit : limit * 3;
     const result = await this.rpc<{
-      sessions: { id: string; title: string; preview: string; started_at: number; message_count: number }[];
-    }>("session.list", { limit });
-    return result.sessions ?? [];
+      sessions: {
+        id: string;
+        title: string;
+        preview: string;
+        started_at: number;
+        message_count: number;
+        source?: string;
+      }[];
+    }>("session.list", { limit: Math.min(Math.max(1, Math.floor(asked)), 200) });
+    const rows = result.sessions ?? [];
+    return options.includeAutomation ? rows : recentSessions(rows, limit);
   }
 
   /**
@@ -872,8 +898,10 @@ export class ChatController {
 
     // REST answers `{ok: true}` even when the row is still active on the gateway
     // and will simply re-persist. Confirm it is actually gone rather than
-    // reporting a success that did not happen.
-    const still = await this.listSessions(200);
+    // reporting a success that did not happen. Unfiltered on purpose: this is a
+    // lookup by id, and a filtered page could report "gone" for a row that is
+    // merely automation-sourced.
+    const still = await this.listSessions(200, { includeAutomation: true });
     if (still.some((row) => row.id === storedId)) {
       throw new Error(messagesFor(this.locale).deleteRefused);
     }

@@ -16,6 +16,7 @@
  */
 
 import { messagesFor, type Locale } from "../core/i18n";
+import { relativeTimeLabel } from "../core/reltime";
 import { SESSION_CONTEXT_MIME, sessionDragPayload } from "../core/context";
 import type { HermesPluginSdk } from "./sdk";
 import { ProjectList, type ProjectListProps } from "./ProjectList";
@@ -67,22 +68,16 @@ export interface HistoryPanelProps {
   onNew: () => void;
 }
 
-export function relativeTime(seconds: number, sdk: HermesPluginSdk, locale: Locale): string {
-  if (!seconds) return "";
-  const ms = seconds * 1000;
-  try {
-    // The host's own formatter is already in the dashboard's language.
-    const formatted = sdk.utils.timeAgo(ms);
-    if (formatted) return formatted;
-  } catch {
-    // fall through to the localized bucket
-  }
-  const t = messagesFor(locale);
-  const minutes = Math.round((Date.now() - ms) / 60000);
-  if (minutes < 60) return t.minutesAgo(minutes);
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return t.hoursAgo(hours);
-  return t.daysAgo(Math.round(hours / 24));
+/**
+ * A stored row's age, in the dashboard's language.
+ *
+ * Delegates to `core/reltime.ts` and never to `sdk.utils.timeAgo`: the host's
+ * helper takes unix **seconds**, this row's `started_at` is seconds as well, and
+ * an earlier version passed milliseconds — which made every row read "just
+ * now". Keeping the arithmetic in a pure module also means it is tested.
+ */
+export function relativeTime(seconds: number, locale: Locale): string {
+  return relativeTimeLabel(seconds, messagesFor(locale));
 }
 
 export function HistoryPanel(props: HistoryPanelProps) {
@@ -399,7 +394,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
                       className: "hb-text-tiny shrink-0",
                       style: { color: "var(--color-muted-foreground)" },
                     },
-                    relativeTime(session.started_at, sdk, props.locale),
+                    relativeTime(session.started_at, props.locale),
                   ),
                   // Desktop shows the three glyphs, revealed on hover; the
                   // drawer shows one "···" that owns the same three actions.

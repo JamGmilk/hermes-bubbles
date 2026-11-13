@@ -211,6 +211,10 @@ export interface Messages {
   /** Tab marker: this session has a request waiting for an answer. */
   waitingForAnswer: string;
   untitled: string;
+  /** A row whose age is under a minute (`core/reltime.ts`). */
+  justNow: string;
+  /** The 24–48h bucket; a bare word, unlike `yesterday(time)` on a bubble. */
+  yesterdayShort: string;
   minutesAgo: (n: number) => string;
   hoursAgo: (n: number) => string;
   daysAgo: (n: number) => string;
@@ -428,6 +432,8 @@ const EN: Messages = {
   emptyTabs: "No open sessions",
   waitingForAnswer: "This chat is waiting for your answer",
   untitled: "Untitled",
+  justNow: "just now",
+  yesterdayShort: "yesterday",
   minutesAgo: (n) => `${n} min ago`,
   hoursAgo: (n) => `${n} h ago`,
   daysAgo: (n) => `${n} d ago`,
@@ -640,6 +646,8 @@ const ZH: Messages = {
   emptyTabs: "没有打开的会话",
   waitingForAnswer: "这个对话在等你回答",
   untitled: "未命名",
+  justNow: "刚刚",
+  yesterdayShort: "昨天",
   minutesAgo: (n) => `${n} 分钟前`,
   hoursAgo: (n) => `${n} 小时前`,
   daysAgo: (n) => `${n} 天前`,

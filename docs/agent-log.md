@@ -2,6 +2,18 @@
 
 Hermes 与 OpenCode 共用。开工先读最近 5 条，收工在「当前占用」下方追加一条。
 
+## 2026-11-13 11:22 · hermes · 历史面板：挡掉定时任务的会话，时间戳不再全显示 just now
+
+- 需求（用户两条）：① 定时任务拉起的 automation 会话以「未命名对话」出现在历史列表，而且每轮询一次新增一个；② 每次新开仪表盘，列表里每个会话都显示 just now。
+- **根因一（列表）**：`session.list` 只挡 `INTERNAL_LISTING_SOURCES`（`kanban` / `tool` / `oneshot`），`cron` 不在其中。仪表盘自带侧栏是靠客户端再分一次段（`SessionsPage_sources.tsx` 的 `AUTOMATION_SESSION_SOURCES`，对话段 `exclude_sources` 掉它们），本插件没有自动化段，于是每轮 cron 都当未命名对话渲染。本机实测：45 行一页里 24 行是 cron。
+- **根因二（时间）**：`HistoryPanel.relativeTime` 把 `started_at`（unix **秒**）乘 1000 交给 `SDK.utils.timeAgo`，而宿主那个函数本身就是 `Date.now() / 1000 - ts`（也是秒）。delta 变成约 -1.79e12，永远落进 `< 60` 分支 → 全部 "just now"。
+- 修法：新增两个纯函数模块。`core/listing.ts`（`AUTOMATION_SESSION_SOURCES` + `recentSessions`）做源过滤，**先超量取再过滤**（`limit * 3`，上限 200）——过滤在网关分页之后，只取 `limit` 条会让 cron 占满整页。`core/reltime.ts`（`relativeBucket` / `relativeTimeLabel`）接管全部相对时间文案，不再用宿主那个；未来时间戳 clamp 成 "now"，无时间戳返回空串而不是编一个 "just now"（铁律 1 的纯函数层，两个模块都有单测）。
+- 删除确认**不能吃过滤**：`deleteStoredSession` 判「删掉了没有」靠的是在列表里找不到该 id，走过滤会把仍存在的 cron 行当成已删除。`listSessions` 因此带 `includeAutomation: true` 选项（该路径不过滤、也不超量取），有测试守着。
+- 文案：i18n 新增 `justNow` / `yesterdayShort`（`yesterday(time)` 是气泡上的「昨天 15:32」，列表里要的是裸词）。
+- 验收：`tsc` 干净；`vitest` **690 passed / 33 文件**（新增 `listing` 10 条、`reltime` 8 条、controller 3 条）；`audit-classes` 280/280；真 store 上把 120 行网关页喂进过滤：24 行 automation 全挡掉、96 条对话、只有 48 秒前那条显示 just now。真页面用**临时 HERMES_HOME + 回环 9126**（用户自己的 9119 未启未停未改，结束已 kill + 删目录）新写 `scripts/probe-history-live.mjs`，种入 3 小时 / 30 小时 / 5 天 / 两条带标题的 cron 行，**7/7** 通过：cron 标记行不出现、3 h ago / yesterday / 5 d ago 三项精确、无 just now。
+- 环境坑（复现要照做）：临时实例的插件目录在它自己的 `$HERMES_HOME/plugins`（不跟随用户目录），还要在该实例 `config.yaml` 写 `plugins.enabled: [hermes-bubbles]`；`/api/dashboard/plugins/rescan` 是 **GET** 不是 POST；会话库要等页面真建一次会话才存在（否则 REST 回 "Session store is not initialized"）；关实例要单独杀它的 gateway 子进程，否则临时目录删不干净。
+- 遗留：真页面上仍会出现若干 `tui` 来源的空会话（临时实例里 5 条，全是页面每次加载自建的 PTY 会话，真实库里只有 1 条历史残留）。这属于「空会话要不要显示」的独立问题，本轮未动，也不属于用户报的两条。
+
 ## 2026-11-03 18:40 · hermes · 思考强度滑杆重做成 shadcn/Radix 那一套
 
 - 起因：上一版是原生 `<input type="range">` + 内联渐变填充。用户先要求手柄填满高度，再报「填充右端没对准手柄圆心，随滑动有偏移」，并要求换个观感更好的方案、可以找现成 widget。

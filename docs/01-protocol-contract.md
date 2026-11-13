@@ -156,6 +156,10 @@
 
 `SessionListRow`: `id`（stored id）、`resolved_id`、`title`、`preview`、`started_at`（unix 秒）、`message_count`、`source`。
 
+**`source` 必须看。** 服务端只丢掉 `INTERNAL_LISTING_SOURCES`（`kanban` / `tool` / `oneshot`），`cron` 不在其中——定时任务的每轮执行都是一个普通的 `cron` 行，会原样出现在这个列表里，`title` 为空。仪表盘侧栏的做法是客户端再分一次段（`AUTOMATION_SESSION_SOURCES`：上面的三个加 `cron` / `api_server` / `acp` / `hermes_flow` / `vulcan_delegate` / `webhook`），对话段显示它们之外的，自动化单独一段。本插件没有自动化段，所以按同一张表过滤（`core/listing.ts`），并且**先超量取再过滤**：过滤发生在网关分页之后，只取 `limit` 条会让 cron 行占满整页。
+
+`started_at` 是**秒**。这里有一个已经踩过的坑：`SDK.utils.timeAgo` 收的也是秒（`Date.now() / 1000 - ts`），早期代码把它乘了 1000 再传进去，delta 变成 -1.79e12，于是历史列表里每一行都显示 "just now"。格式化统一走 `core/reltime.ts`（纯函数、有单测），不要再用宿主那个。
+
 ### `projects.tree`
 
 参数 `{preview_limit, session_limit}`（`ProfileParams` 另加 `profile`）→ `{projects: ProjectTreeNode[], active_id, scoped_session_ids}`。

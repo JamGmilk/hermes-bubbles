@@ -926,6 +926,64 @@ describe("stored-session management", () => {
     return calls;
   }
 
+  it("lists conversations only, over-fetching so automation rows cannot eat the page", async () => {
+    // `session.list` returns cron runs like any other row (only kanban / tool /
+    // oneshot are dropped server-side), so the client is where a polling job
+    // stops showing up as a new untitled conversation on every tick.
+    const { controller, socket } = await connectAndOpen();
+    const rows = [
+      { id: "chat-1", title: "real work", preview: "", started_at: 300, message_count: 9, source: "desktop" },
+      { id: "cron-1", title: "", preview: "", started_at: 295, message_count: 0, source: "cron" },
+      { id: "cron-2", title: "", preview: "", started_at: 290, message_count: 0, source: "cron" },
+      { id: "chat-2", title: "older chat", preview: "", started_at: 280, message_count: 3, source: "cli" },
+    ];
+    const listed = controller.listSessions(2);
+    await tick();
+    socket.replyTo("session.list", { sessions: rows });
+    const result = await listed;
+
+    expect(result.map((row) => row.id)).toEqual(["chat-1", "chat-2"]);
+    // The request must ask for more than it returns: filtering happens after the
+    // gateway pages, so asking for exactly 2 would return nothing on a page of
+    // two cron rows.
+    const call = socket.frames().find((f) => f.method === "session.list") as
+      | { params?: { limit?: number } }
+      | undefined;
+    expect(call?.params?.limit).toBe(6);
+  });
+
+  it("never asks the gateway for more than the 200-row ceiling", async () => {
+    const { controller, socket } = await connectAndOpen();
+    const listed = controller.listSessions(200);
+    await tick();
+    socket.replyTo("session.list", { sessions: [] });
+    await listed;
+    const call = socket.frames().find((f) => f.method === "session.list") as
+      | { params?: { limit?: number } }
+      | undefined;
+    expect(call?.params?.limit).toBe(200);
+  });
+
+  it("confirms a delete against the UNFILTERED page, so automation rows still count as present", async () => {
+    // The delete's whole guarantee is "the id is not in the list any more". If
+    // that lookup went through the Recent filter, a still-present cron row would
+    // be reported as deleted.
+    const { controller, socket } = await connectAndOpen();
+    withRest(controller);
+    const listed = controller.listSessions(50, { includeAutomation: true });
+    await tick();
+    socket.replyTo("session.list", {
+      sessions: [{ id: "cron-1", title: "", preview: "", started_at: 1, message_count: 0, source: "cron" }],
+    });
+    const rows = await listed;
+    expect(rows.map((row) => row.id)).toEqual(["cron-1"]);
+    const call = socket.frames().find((f) => f.method === "session.list") as
+      | { params?: { limit?: number } }
+      | undefined;
+    // No over-fetch either: a by-id lookup wants the plain page.
+    expect(call?.params?.limit).toBe(50);
+  });
+
   it("renames through REST PATCH, not the session.title RPC", async () => {
     const { controller, socket } = await connectAndOpen();
     const calls = withRest(controller);

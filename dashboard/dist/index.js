@@ -300,6 +300,8 @@ var HermesBubbles = (() => {
     emptyTabs: "No open sessions",
     waitingForAnswer: "This chat is waiting for your answer",
     untitled: "Untitled",
+    justNow: "just now",
+    yesterdayShort: "yesterday",
     minutesAgo: (n) => `${n} min ago`,
     hoursAgo: (n) => `${n} h ago`,
     daysAgo: (n) => `${n} d ago`,
@@ -507,6 +509,8 @@ var HermesBubbles = (() => {
     emptyTabs: "\u6CA1\u6709\u6253\u5F00\u7684\u4F1A\u8BDD",
     waitingForAnswer: "\u8FD9\u4E2A\u5BF9\u8BDD\u5728\u7B49\u4F60\u56DE\u7B54",
     untitled: "\u672A\u547D\u540D",
+    justNow: "\u521A\u521A",
+    yesterdayShort: "\u6628\u5929",
     minutesAgo: (n) => `${n} \u5206\u949F\u524D`,
     hoursAgo: (n) => `${n} \u5C0F\u65F6\u524D`,
     daysAgo: (n) => `${n} \u5929\u524D`,
@@ -2179,6 +2183,27 @@ ${body}`;
     return /session_busy|storage_unavailable|runtime_draining/i.test(text);
   }
 
+  // src/core/listing.ts
+  var AUTOMATION_SESSION_SOURCES = [
+    "cron",
+    "tool",
+    "oneshot",
+    "api_server",
+    "acp",
+    "hermes_flow",
+    "vulcan_delegate",
+    "webhook"
+  ];
+  var AUTOMATION_SESSION_SOURCE_SET = new Set(AUTOMATION_SESSION_SOURCES);
+  function isAutomationSource(source) {
+    const value = (source ?? "").trim().toLowerCase();
+    return value.length > 0 && AUTOMATION_SESSION_SOURCE_SET.has(value);
+  }
+  function recentSessions(rows, limit) {
+    const manual = rows.filter((row) => !isAutomationSource(row.source));
+    return limit === void 0 ? manual : manual.slice(0, Math.max(0, limit));
+  }
+
   // src/gateway/channel.ts
   var DEFAULT_REQUEST_TIMEOUT_MS = 12e4;
   var DEFAULT_HEARTBEAT_INTERVAL_MS = 15e3;
@@ -2891,10 +2916,27 @@ ${body}`;
     closeSession(key) {
       this.setState(closeTab(this.state, key));
     }
-    /** Stored sessions for the sidebar. */
-    async listSessions(limit = 40) {
-      const result = await this.rpc("session.list", { limit });
-      return result.sessions ?? [];
+    /**
+     * Stored sessions for the sidebar: human conversations only.
+     *
+     * Automation rows (`cron` above all) are filtered out client-side, because
+     * `session.list` does not drop them (see `core/listing.ts`): a five-minute
+     * polling job otherwise adds one untitled conversation to the panel every
+     * five minutes, which is what a scheduled job is not.
+     *
+     * The over-fetch is the point of `limit * 3`: rows are removed AFTER the
+     * gateway pages, so asking for exactly `limit` would let machinery eat the
+     * visible slots (on this machine roughly a third of a 45-row page).
+     *
+     * `includeAutomation` is for callers looking a row up BY ID rather than
+     * listing for a human — the delete confirmation. Filtering there would narrow
+     * the search and report "gone" for a row that is merely automation-sourced.
+     */
+    async listSessions(limit = 40, options = {}) {
+      const asked = options.includeAutomation ? limit : limit * 3;
+      const result = await this.rpc("session.list", { limit: Math.min(Math.max(1, Math.floor(asked)), 200) });
+      const rows = result.sessions ?? [];
+      return options.includeAutomation ? rows : recentSessions(rows, limit);
     }
     /**
      * Read a stored session's transcript as a context block.
@@ -3205,7 +3247,7 @@ ${refs.join("\n")}`.trim() : trimmed;
       }
       if (openTab) this.closeSession(openTab.key);
       await this.mutateStoredSession(storedId, { method: "DELETE" });
-      const still = await this.listSessions(200);
+      const still = await this.listSessions(200, { includeAutomation: true });
       if (still.some((row) => row.id === storedId)) {
         throw new Error(messagesFor(this.locale).deleteRefused);
       }
@@ -6380,6 +6422,36 @@ ${refs.join("\n")}`.trim() : trimmed;
     );
   }
 
+  // src/core/reltime.ts
+  var MINUTE = 60;
+  var HOUR = 60 * MINUTE;
+  var DAY = 24 * HOUR;
+  function relativeBucket(seconds, now = Date.now() / 1e3) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return null;
+    const delta = Math.max(0, now - seconds);
+    if (delta < MINUTE) return { kind: "now" };
+    if (delta < HOUR) return { kind: "minutes", value: Math.floor(delta / MINUTE) };
+    if (delta < DAY) return { kind: "hours", value: Math.floor(delta / HOUR) };
+    if (delta < 2 * DAY) return { kind: "yesterday" };
+    return { kind: "days", value: Math.floor(delta / DAY) };
+  }
+  function relativeTimeLabel(seconds, t, now = Date.now() / 1e3) {
+    const bucket = relativeBucket(seconds, now);
+    if (!bucket) return "";
+    switch (bucket.kind) {
+      case "now":
+        return t.justNow;
+      case "minutes":
+        return t.minutesAgo(bucket.value);
+      case "hours":
+        return t.hoursAgo(bucket.value);
+      case "yesterday":
+        return t.yesterdayShort;
+      case "days":
+        return t.daysAgo(bucket.value);
+    }
+  }
+
   // src/ui/ProjectList.tsx
   function ProjectList(props) {
     const { sdk } = props;
@@ -6456,7 +6528,7 @@ ${refs.join("\n")}`.trim() : trimmed;
         React.createElement(
           "span",
           { className: "hb-proj-session-time", style: { color: "var(--color-muted-foreground)" } },
-          relativeTime(lastActiveOf(row), sdk, props.locale)
+          relativeTime(lastActiveOf(row), props.locale)
         )
       );
     };
@@ -6658,20 +6730,8 @@ ${refs.join("\n")}`.trim() : trimmed;
   }
 
   // src/ui/HistoryPanel.ts
-  function relativeTime(seconds, sdk, locale) {
-    if (!seconds) return "";
-    const ms = seconds * 1e3;
-    try {
-      const formatted = sdk.utils.timeAgo(ms);
-      if (formatted) return formatted;
-    } catch {
-    }
-    const t = messagesFor(locale);
-    const minutes = Math.round((Date.now() - ms) / 6e4);
-    if (minutes < 60) return t.minutesAgo(minutes);
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) return t.hoursAgo(hours);
-    return t.daysAgo(Math.round(hours / 24));
+  function relativeTime(seconds, locale) {
+    return relativeTimeLabel(seconds, messagesFor(locale));
   }
   function HistoryPanel(props) {
     const { sdk } = props;
@@ -6935,7 +6995,7 @@ ${refs.join("\n")}`.trim() : trimmed;
                     className: "hb-text-tiny shrink-0",
                     style: { color: "var(--color-muted-foreground)" }
                   },
-                  relativeTime(session.started_at, sdk, props.locale)
+                  relativeTime(session.started_at, props.locale)
                 ),
                 // Desktop shows the three glyphs, revealed on hover; the
                 // drawer shows one "···" that owns the same three actions.

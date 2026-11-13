@@ -36,6 +36,12 @@ export interface HermesPluginSdk {
   components: SdkComponents;
   utils: {
     cn: (...classes: Array<string | false | null | undefined>) => string;
+    /**
+     * The host's relative-time formatter. **Takes unix SECONDS** — its body is
+     * `Date.now() / 1000 - ts`, and a millisecond argument silently yields a
+     * delta near -1.79e12, which every branch reads as "just now". Prefer
+     * `core/reltime.ts`, which owns this plugin's wording and is tested.
+     */
     timeAgo: (ts: number) => string;
     isoTimeAgo: (iso: string) => string;
   };
