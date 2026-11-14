@@ -177,6 +177,11 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
       // A live send has its own object URL; a transcript read back from the
       // store does not, and an image's host path is the only way to its pixels.
       const hostPath = item.preview ? null : mediaPathFor(item);
+      // The path under the name is the receipt: the bubble is the only place a
+      // sent file is visible again, so it has to say WHERE the bytes went. An
+      // image shows its host path there too when it has one; a tile has no room
+      // for a second line, so it keeps the tooltip.
+      const shownPath = item.path && item.path !== item.name ? item.path : "";
       return React.createElement(
         "div",
         {
@@ -184,7 +189,7 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
           className: tile ? "hb-msg-att hb-msg-att-tile" : "hb-msg-att",
           "data-hb": "message-attachment",
           "data-kind": item.kind,
-          title: item.size ? `${label} · ${formatBytes(item.size)}` : label,
+          title: [label, formatBytes(item.size), shownPath].filter(Boolean).join(" · "),
         },
         item.preview && item.kind === "image"
           ? React.createElement("img", { className: "hb-msg-att-image", src: item.preview, alt: label })
@@ -208,8 +213,21 @@ export function MessageAttachments(props: MessageAttachmentsProps) {
           ? null
           : React.createElement(
               "span",
-              { className: "hb-msg-att-name hb-truncate" },
-              label,
+              { className: "hb-msg-att-meta" },
+              React.createElement("span", { className: "hb-msg-att-name hb-truncate" }, label),
+              shownPath
+                ? React.createElement(
+                    "span",
+                    {
+                      className: "hb-msg-att-path",
+                      "data-hb": "attachment-path",
+                      // Selectable on purpose: the path is what a user copies
+                      // into a terminal to check the upload landed.
+                      title: shownPath,
+                    },
+                    shownPath,
+                  )
+                : null,
             ),
       );
     }),

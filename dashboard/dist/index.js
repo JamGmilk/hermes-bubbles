@@ -24,7 +24,8 @@ var HermesBubbles = (() => {
       name: item.name,
       size: item.size,
       preview: item.previewUrl,
-      ref: item.refText
+      ref: item.refText,
+      path: item.path
     }));
   }
   function splitAttachmentRefs(text) {
@@ -58,7 +59,12 @@ var HermesBubbles = (() => {
   }
   function refAttachment(kind, value) {
     const name = value.split(/[\\/]/).pop() || value;
-    return { kind, name, ref: `@${kind === "image" ? "image" : "file"}:${value}` };
+    return {
+      kind,
+      name,
+      ref: `@${kind === "image" ? "image" : "file"}:${value}`,
+      path: value
+    };
   }
   function refPathOf(ref) {
     if (!ref) return null;
@@ -1621,6 +1627,16 @@ ${body}`;
     historyCounter += 1;
     return `h${prefix}-${historyCounter}`;
   }
+  function rowText(row) {
+    if (typeof row.text === "string" && row.text) return row.text;
+    if (typeof row.content === "string") return row.content;
+    if (Array.isArray(row.content)) {
+      return row.content.map(
+        (part) => typeof part === "string" ? part : part && typeof part === "object" && typeof part.text === "string" ? String(part.text) : ""
+      ).filter(Boolean).join("\n");
+    }
+    return "";
+  }
   function textOf2(value) {
     if (typeof value === "string") return value;
     if (value === null || value === void 0) return "";
@@ -1656,7 +1672,7 @@ ${body}`;
     const match = /\[OUT-OF-BAND USER MESSAGE[^\]]*\]\s*([\s\S]*?)\s*\[\/OUT-OF-BAND USER MESSAGE\]/.exec(text);
     return (match?.[1] ?? text).trim();
   }
-  function projectHistory(messages, now = Date.now()) {
+  function projectHistory(messages, now = Date.now(), receipts) {
     const items = [];
     for (const row of messages) {
       const role = row.role;
@@ -1664,7 +1680,7 @@ ${body}`;
       if (row.display_kind === "hidden") continue;
       const at = timestampOf(row, now);
       const rowId = typeof row.row_id === "number" ? row.row_id : void 0;
-      const rawText = typeof row.text === "string" ? row.text : "";
+      const rawText = rowText(row);
       const machinery = row.display_kind ? MACHINERY_KINDS[row.display_kind] : void 0;
       if (machinery) {
         const detail = rawText.trim();
@@ -1694,14 +1710,16 @@ ${body}`;
       if (role === "user") {
         const spoken = row.display_kind === "steer" ? steerText(text) : text;
         const split = splitAttachmentRefs(spoken);
-        if (!split.text.trim() && !split.refs.length) continue;
+        const recorded = typeof rowId === "number" && receipts?.get(rowId)?.length ? receipts.get(rowId) : null;
+        const attachments = split.refs.length ? split.refs : recorded;
+        if (!split.text.trim() && !attachments?.length) continue;
         items.push({
           kind: "user",
           id: historyId("user"),
           at,
           text: split.text,
           rowId,
-          ...split.refs.length ? { attachments: split.refs } : {}
+          ...attachments?.length ? { attachments } : {}
         });
         continue;
       }
@@ -1728,11 +1746,11 @@ ${body}`;
     }
     return items;
   }
-  function timelineFromSnapshot(snapshot, now = Date.now()) {
+  function timelineFromSnapshot(snapshot, now = Date.now(), receipts) {
     const info = snapshot.info ?? {};
     const todo = reduceTodos(null, snapshot.todo_state ?? {}) ?? null;
     return {
-      items: projectHistory(snapshot.messages ?? [], now),
+      items: projectHistory(snapshot.messages ?? [], now, receipts),
       meta: {
         runtimeId: snapshot.session_id ?? null,
         storedId: snapshot.stored_session_id ?? null,
@@ -1782,7 +1800,7 @@ ${body}`;
     };
   }
   function bindSnapshot(state, key, snapshot, options = {}) {
-    const timeline = timelineFromSnapshot(snapshot);
+    const timeline = timelineFromSnapshot(snapshot, Date.now(), options.receipts);
     const runtimeId = snapshot.session_id ?? null;
     const nextKey = runtimeId ?? key;
     const existing = state.sessions[key];
@@ -2235,6 +2253,52 @@ ${body}`;
     return limit === void 0 ? manual : manual.slice(0, Math.max(0, limit));
   }
 
+  // src/core/receipts.ts
+  var ATTACHMENT_RECEIPTS_PREFIX = "hermes-bubbles-attachments:";
+  var MAX_RECEIPTS_PER_SESSION = 200;
+  function receiptsKey(sessionId, profile) {
+    return `${ATTACHMENT_RECEIPTS_PREFIX}${profile ?? ""}:${sessionId}`;
+  }
+  function readReceipts(storage, sessionId, profile) {
+    const out = /* @__PURE__ */ new Map();
+    if (!storage || !sessionId) return out;
+    let parsed;
+    try {
+      const raw = storage.getItem(receiptsKey(sessionId, profile));
+      if (!raw) return out;
+      parsed = JSON.parse(raw);
+    } catch {
+      return out;
+    }
+    if (!Array.isArray(parsed)) return out;
+    for (const entry of parsed) {
+      if (!entry || typeof entry !== "object") continue;
+      const { rowId, attachments } = entry;
+      if (typeof rowId !== "number" || !Number.isFinite(rowId) || !Array.isArray(attachments)) continue;
+      const items = attachments.filter(isAttachment);
+      if (items.length) out.set(rowId, items);
+    }
+    return out;
+  }
+  function writeReceipt(storage, sessionId, rowId, attachments, profile) {
+    if (!storage || !sessionId || !Number.isFinite(rowId) || !attachments.length) return;
+    const existing = readReceipts(storage, sessionId, profile);
+    existing.set(
+      rowId,
+      attachments.map((item) => item.preview?.startsWith("blob:") ? { ...item, preview: void 0 } : item)
+    );
+    const entries = [...existing.entries()].sort((a, b) => a[0] - b[0]).slice(-MAX_RECEIPTS_PER_SESSION).map(([id, items]) => ({ rowId: id, attachments: items }));
+    try {
+      storage.setItem(receiptsKey(sessionId, profile), JSON.stringify(entries));
+    } catch {
+    }
+  }
+  function isAttachment(value) {
+    if (!value || typeof value !== "object") return false;
+    const item = value;
+    return typeof item.name === "string" && (item.kind === "image" || item.kind === "video" || item.kind === "file" || item.kind === "pdf");
+  }
+
   // src/gateway/channel.ts
   var DEFAULT_REQUEST_TIMEOUT_MS = 12e4;
   var DEFAULT_HEARTBEAT_INTERVAL_MS = 15e3;
@@ -2658,6 +2722,24 @@ ${body}`;
     http = null;
     /** Storage sink for workspace picks; absent means "this document only". */
     persistWorkspace = null;
+    /**
+     * Where the attachment receipts live (the page passes `localStorage`).
+     *
+     * Injected rather than reached for directly: `core/` and the controller must
+     * stay free of `window` so the send/resume paths stay testable (铁律 1).
+     */
+    receiptStore = null;
+    /** Profile whose receipts and storage keys apply; absent means the default one. */
+    profileName = null;
+    /** Point the controller at a storage sink and a profile scope for receipts. */
+    setReceiptStore(store, profile) {
+      this.receiptStore = store;
+      this.profileName = profile ?? null;
+    }
+    /** The stored session id behind a live runtime id, when the tab knows it. */
+    storedIdFor(runtimeId) {
+      return this.state.tabs.find((tab) => tab.runtimeId === runtimeId)?.storedId ?? null;
+    }
     setHttpFetcher(fn) {
       this.http = fn;
     }
@@ -2666,9 +2748,15 @@ ${body}`;
     setLocale(locale) {
       this.locale = locale;
     }
+    /** The receipt storage, or null when the page could not provide one. */
+    receipts() {
+      return this.receiptStore;
+    }
     constructor(options) {
       this.cardSink = options.onServerRequest ?? null;
       this.persistWorkspace = options.persistWorkspace ?? null;
+      this.receiptStore = options.receiptStore ?? null;
+      this.profileName = options.profile ?? null;
       this.state = { ...emptyMultiState, workspace: (options.initialWorkspace ?? "").trim() };
       this.client = new GatewayClient({
         urlProvider: options.urlProvider,
@@ -2922,7 +3010,13 @@ ${body}`;
           session_id: storedId,
           omit_messages: false
         });
-        this.setState(bindSnapshot(this.state, key, snapshot, { connected: this.connection === "open" }));
+        const receipts = readReceipts(this.receipts(), storedId, this.profileName);
+        this.setState(
+          bindSnapshot(this.state, key, snapshot, {
+            connected: this.connection === "open",
+            receipts
+          })
+        );
       } catch (error) {
         this.setState(this.markError(key, error));
       }
@@ -3106,6 +3200,10 @@ ${refs.join("\n")}`.trim() : trimmed;
         text: message
       });
       this.setState(ackUserInActive(this.state, result?.user_row_id));
+      if (attachments.length && typeof result?.user_row_id === "number") {
+        const sessionId = this.storedIdFor(runtimeId) ?? runtimeId;
+        writeReceipt(this.receipts(), sessionId, result.user_row_id, attachments, this.profileName);
+      }
       if (wasRunning) {
         const status = result?.status;
         const t = messagesFor(this.locale);
@@ -4675,6 +4773,7 @@ ${refs.join("\n")}`.trim() : trimmed;
         const tile = isPreviewable(item.kind);
         const label = item.name || kindLabel(item, t);
         const hostPath = item.preview ? null : mediaPathFor(item);
+        const shownPath = item.path && item.path !== item.name ? item.path : "";
         return React.createElement(
           "div",
           {
@@ -4682,7 +4781,7 @@ ${refs.join("\n")}`.trim() : trimmed;
             className: tile ? "hb-msg-att hb-msg-att-tile" : "hb-msg-att",
             "data-hb": "message-attachment",
             "data-kind": item.kind,
-            title: item.size ? `${label} \xB7 ${formatBytes(item.size)}` : label
+            title: [label, formatBytes(item.size), shownPath].filter(Boolean).join(" \xB7 ")
           },
           item.preview && item.kind === "image" ? React.createElement("img", { className: "hb-msg-att-image", src: item.preview, alt: label }) : item.preview && item.kind === "video" ? React.createElement(
             "span",
@@ -4698,8 +4797,19 @@ ${refs.join("\n")}`.trim() : trimmed;
           ),
           tile ? null : React.createElement(
             "span",
-            { className: "hb-msg-att-name hb-truncate" },
-            label
+            { className: "hb-msg-att-meta" },
+            React.createElement("span", { className: "hb-msg-att-name hb-truncate" }, label),
+            shownPath ? React.createElement(
+              "span",
+              {
+                className: "hb-msg-att-path",
+                "data-hb": "attachment-path",
+                // Selectable on purpose: the path is what a user copies
+                // into a terminal to check the upload landed.
+                title: shownPath
+              },
+              shownPath
+            ) : null
           )
         );
       })
@@ -8180,7 +8290,12 @@ ${refs.join("\n")}`.trim() : trimmed;
       // very first `session.create` of this document already lands in the right
       // directory instead of needing a second chat to take effect.
       initialWorkspace: readStoredWorkspace(storageOrNull(), profile),
-      persistWorkspace: (cwd) => writeStoredWorkspace(storageOrNull(), profile, cwd)
+      persistWorkspace: (cwd) => writeStoredWorkspace(storageOrNull(), profile, cwd),
+      // Attachment receipts outlive the page: every history projection the gateway
+      // offers strips the `@file:` / `@image:` lines, so the row written at send
+      // time is the only record a reopened transcript can draw from.
+      receiptStore: storageOrNull(),
+      profile
     });
   });
   function acquireController(sdk) {
@@ -8249,6 +8364,9 @@ ${refs.join("\n")}`.trim() : trimmed;
       controller.setHttpFetcher((path, init) => sdk.fetchJSON(path, init));
       return () => controller.setHttpFetcher(null);
     }, [controller, sdk]);
+    useEffect(() => {
+      controller.setReceiptStore(storageOrNull(), currentProfile());
+    }, [controller]);
     useEffect(() => {
       controller.setServerRequestSink((card) => {
         setCards((prev) => prev.some((c) => c.id === card.id) ? prev : [...prev, card]);

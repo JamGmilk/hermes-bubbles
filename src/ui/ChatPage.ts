@@ -111,6 +111,11 @@ const chatController = createControllerHolder<ChatController>(() => {
     // directory instead of needing a second chat to take effect.
     initialWorkspace: readStoredWorkspace(storageOrNull(), profile),
     persistWorkspace: (cwd) => writeStoredWorkspace(storageOrNull(), profile, cwd),
+    // Attachment receipts outlive the page: every history projection the gateway
+    // offers strips the `@file:` / `@image:` lines, so the row written at send
+    // time is the only record a reopened transcript can draw from.
+    receiptStore: storageOrNull(),
+    profile,
   });
 });
 
@@ -243,6 +248,12 @@ export function ChatPage({ sdk }: { sdk: HermesPluginSdk }) {
     controller.setHttpFetcher((path, init) => sdk.fetchJSON(path, init));
     return () => controller.setHttpFetcher(null);
   }, [controller, sdk]);
+
+  // Receipts are per profile: two profiles driving different repos must not
+  // hand each other attachment rows.
+  useEffect(() => {
+    controller.setReceiptStore(storageOrNull(), currentProfile());
+  }, [controller]);
 
   // ── boot ────────────────────────────────────────────────────────────────
   useEffect(() => {

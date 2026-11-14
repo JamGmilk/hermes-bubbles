@@ -100,9 +100,14 @@ export function bindSnapshot(
   state: MultiState,
   key: string,
   snapshot: LiveSessionSnapshot,
-  options: { keepLocalItems?: boolean; connected?: boolean } = {},
+  options: {
+    keepLocalItems?: boolean;
+    connected?: boolean;
+    /** Send-time attachment records, by durable row (see `core/receipts.ts`). */
+    receipts?: ReadonlyMap<number, MessageAttachment[]>;
+  } = {},
 ): MultiState {
-  const timeline = timelineFromSnapshot(snapshot);
+  const timeline = timelineFromSnapshot(snapshot, Date.now(), options.receipts);
   const runtimeId = snapshot.session_id ?? null;
   const nextKey = runtimeId ?? key;
 

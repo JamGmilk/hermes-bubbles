@@ -330,6 +330,8 @@
 - **视频没有专门的 RPC**：`video/*` 与普通文件一样走 `file.attach`，因此重开会话只能拿回文件名，没有缩略图（本地刚发的那一版有 object URL）。
 - **上传进度**：attach 走 JSON-RPC，单帧、**没有进度通道**。能测的只有「把 File 读成 base64」这一段（插件按 512 KiB 分片读并上报百分比），之后的 RPC 阶段只能说「正在上传」。远端仪表盘上耗时的正是后者，所以两段要分开显示，不要给一个假百分比。
 - **还在 staging 的附件不能发**：它没有 `ref_text`，此时 `prompt.submit` 会送达文字、丢掉文件，而且界面上没有任何痕迹。`hasStaging()` 为此存在：Composer 拒发并提示，发送按钮同时显示忙碌态；`controller.send()` 返回 `false` 告诉页面**不要**清空托盘。
+- **历史投影里没有附件，收据必须自己存**（0.22.5 实测，这是最坑的一条）：`session.resume` 的 `messages` 和 REST `GET /api/sessions/{id}/messages` **都是显示投影**，`tui_gateway/session_history.py` 会把 user 行的正文重写成用户打的字，`@file:` / `@image:` 行一条不留。带这些 token 的原始行（`messages.content`，`active = 0`，是给模型的信封）不在任何客户端可见的投影里。所以**重开的会话无法从后端恢复附件**。插件的做法是发送成功后按 `user_row_id` 写一条本地「收据」（`core/receipts.ts`，`localStorage`，键为 `hermes-bubbles-attachments:<profile>:<storedId>`），重开会话时用 `projectHistory(..., receipts)` 按 `row_id` 补回附件行。已知边界：收据只存在于写它的那个浏览器 + profile，换浏览器/清缓存就没了；收据修复之前发出的消息没有收据，不会凭空恢复。
+- **气泡要显示路径**：`MessageAttachment.path` 是后端给的落盘位置（`file.attach` 的 `path`、`image.attach_bytes` 的 `path`；从 `@file:` 引用回来的行用引用值，那是工作区相对路径）。非图片附件在名字下面把它画出来（`data-hb="attachment-path"`，可选中复制）——只看文件名无法确认「我到底传上去没有」。
 
 ### 多会话
 

@@ -8,7 +8,7 @@
  * Row semantics: `docs/01-protocol-contract.md` §7.
  */
 
-import { splitAttachmentRefs } from "./attachments";
+import { splitAttachmentRefs, type MessageAttachment } from "./attachments";
 import type { AssistantItem, NoticeKind, Timeline, TimelineItem, ToolItem, Usage } from "./types";
 import { reduceTodos } from "./reduce";
 
@@ -38,6 +38,36 @@ function historyId(prefix: string): string {
 /** Test hook. */
 export function resetHistoryIdCounter(): void {
   historyCounter = 0;
+}
+
+/**
+ * The row's body, from either shape the backend uses.
+ *
+ * The WS `session.history` reply carries `text`; the REST
+ * `GET /api/sessions/{id}/messages` — the route the history panel reopens a
+ * stored session through — carries `content` and no `text` at all. Reading only
+ * `text` made every reopened user row project to an empty string, so the row was
+ * dropped entirely: no prose, and no attachment row either, because the `@file:`
+ * lines live in the body that was read as "". (That is why a freshly sent
+ * message showed its files while the same message after a reload showed nothing.)
+ */
+function rowText(row: TranscriptMessage): string {
+  if (typeof row.text === "string" && row.text) return row.text;
+  if (typeof row.content === "string") return row.content;
+  // A structured payload (a multimodal turn) still names its text parts.
+  if (Array.isArray(row.content)) {
+    return row.content
+      .map((part) =>
+        typeof part === "string"
+          ? part
+          : part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
+            ? String((part as { text: string }).text)
+            : "",
+      )
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
 }
 
 function textOf(value: unknown): string {
@@ -116,7 +146,19 @@ function steerText(text: string): string {
  * Project history rows. `hidden` rows are model-facing scaffolding and are
  * dropped; tool rows are kept with whatever the projection carries.
  */
-export function projectHistory(messages: readonly TranscriptMessage[], now = Date.now()): TimelineItem[] {
+export function projectHistory(
+  messages: readonly TranscriptMessage[],
+  now = Date.now(),
+  /**
+   * Attachments recorded at send time, by durable user row.
+   *
+   * The gateway's display projection drops the `@file:` / `@image:` lines from
+   * every row it hands back, so a reopened transcript has nothing to rebuild an
+   * attachment row from. The receipt written at send time is the only record;
+   * see `core/receipts.ts` for why it has to live client-side.
+   */
+  receipts?: ReadonlyMap<number, MessageAttachment[]>,
+): TimelineItem[] {
   const items: TimelineItem[] = [];
 
   for (const row of messages) {
@@ -126,7 +168,7 @@ export function projectHistory(messages: readonly TranscriptMessage[], now = Dat
 
     const at = timestampOf(row, now);
     const rowId = typeof row.row_id === "number" ? row.row_id : undefined;
-    const rawText = typeof row.text === "string" ? row.text : "";
+    const rawText = rowText(row);
 
     // A machinery row reads as a system notice, never as a speaker.
     const machinery = row.display_kind ? MACHINERY_KINDS[row.display_kind] : undefined;
@@ -164,14 +206,20 @@ export function projectHistory(messages: readonly TranscriptMessage[], now = Dat
       // Attachments ride the row as trailing `@file:` / `@image:` lines. They
       // belong in the bubble's attachment row, not in its prose.
       const split = splitAttachmentRefs(spoken);
-      if (!split.text.trim() && !split.refs.length) continue;
+      // The display projection strips the reference lines, so the body can be
+      // pure prose while the turn still carried files. The receipt is what fills
+      // that in; it never overrides a row that still has its own refs.
+      const recorded =
+        typeof rowId === "number" && receipts?.get(rowId)?.length ? receipts.get(rowId)! : null;
+      const attachments = split.refs.length ? split.refs : recorded;
+      if (!split.text.trim() && !attachments?.length) continue;
       items.push({
         kind: "user",
         id: historyId("user"),
         at,
         text: split.text,
         rowId,
-        ...(split.refs.length ? { attachments: split.refs } : {}),
+        ...(attachments?.length ? { attachments } : {}),
       });
       continue;
     }
@@ -229,13 +277,17 @@ export interface LiveSessionSnapshot {
 }
 
 /** Build a full timeline from a `session.create` / `session.resume` / `session.activate` result. */
-export function timelineFromSnapshot(snapshot: LiveSessionSnapshot, now = Date.now()): Timeline {
+export function timelineFromSnapshot(
+  snapshot: LiveSessionSnapshot,
+  now = Date.now(),
+  receipts?: ReadonlyMap<number, MessageAttachment[]>,
+): Timeline {
   const info = snapshot.info ?? {};
   // Go through the same reducer the live event does, so a resumed session's
   // panel and a streaming one's cannot disagree about what a snapshot means.
   const todo = reduceTodos(null, (snapshot.todo_state ?? {}) as Record<string, unknown>) ?? null;
   return {
-    items: projectHistory(snapshot.messages ?? [], now),
+    items: projectHistory(snapshot.messages ?? [], now, receipts),
     meta: {
       runtimeId: snapshot.session_id ?? null,
       storedId: snapshot.stored_session_id ?? null,

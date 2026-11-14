@@ -2827,6 +2827,33 @@ div:hover > .hb-row-tools,
 }
 
 /*
+ * The name/path pair inside a non-image attachment chip. The path is what makes
+ * a sent file verifiable: the bubble is the only place it shows up again, and
+ * "reference.psd" alone does not tell the user WHERE their 12 MB went. It is
+ * selectable (a receipt should be copyable) and ellipsised from the LEFT when
+ * long, because the tail — the file name — is the identifying half.
+ */
+.hb-msg-att-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.05rem;
+  min-width: 0;
+}
+
+.hb-msg-att-path {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+  font-size: 0.625rem;
+  color: var(--color-muted-foreground);
+  user-select: text;
+  cursor: text;
+}
+
+/*
  * An image re-read from the host (a reopened transcript). The glyph sits
  * underneath as a placeholder and the image covers it once it has decoded — so
  * a transcript whose photo is gone from disk keeps the labelled tile instead of

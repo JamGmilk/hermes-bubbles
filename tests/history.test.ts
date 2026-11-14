@@ -192,3 +192,45 @@ describe("timelineFromSnapshot", () => {
     expect(timelineFromSnapshot({ session_id: "s", todo_state: { revision: 0, todos: [] } }).meta.todo).toBeNull();
   });
 });
+
+describe("the REST row shape (content, no text)", () => {
+  // `GET /api/sessions/{id}/messages` — the route the history panel reopens a
+  // stored session through — answers with `content` and NO `text` field, while
+  // the WS `session.history` reply uses `text`. Reading only `text` projected
+  // every reopened user row to "", which dropped the row AND its attachment row
+  // (the `@file:` lines live in that same body). A freshly sent message showed
+  // its files; the same message after a reload showed nothing at all.
+  const row = {
+    role: "user",
+    content:
+      '把形状先定下来\n\n@file:attachments/reference.psd\n\n--- Attached Context ---\n\n📎 @file:attachments/reference.psd (application/octet-stream, 12.0 MB)',
+    timestamp: 1794600000,
+  };
+
+  it("projects the prose out of `content`", () => {
+    const items = projectHistory([row as never]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ kind: "user", text: "把形状先定下来" });
+  });
+
+  it("recovers the attachment and names its path", () => {
+    const items = projectHistory([row as never]);
+    expect((items[0] as { attachments?: unknown[] }).attachments).toEqual([
+      // `path` is what the bubble prints under the name: a file the user cannot
+      // locate is a file they cannot verify was uploaded.
+      { kind: "file", name: "reference.psd", ref: "@file:attachments/reference.psd", path: "attachments/reference.psd" },
+    ]);
+  });
+
+  it("still prefers `text` when the WS shape provides it", () => {
+    const items = projectHistory([{ role: "user", text: "ws 形状", content: "ignored" } as never]);
+    expect(items[0]).toMatchObject({ kind: "user", text: "ws 形状" });
+  });
+
+  it("reads a structured multimodal body's text parts", () => {
+    const items = projectHistory([
+      { role: "user", content: [{ type: "text", text: "看这张图" }, { type: "image_url", image_url: { url: "data:..." } }] } as never,
+    ]);
+    expect(items[0]).toMatchObject({ kind: "user", text: "看这张图" });
+  });
+});

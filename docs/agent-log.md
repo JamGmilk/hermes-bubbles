@@ -2,6 +2,17 @@
 
 Hermes 与 OpenCode 共用。开工先读最近 5 条，收工在「当前占用」下方追加一条。
 
+## 2026-11-13 12:10 · hermes · 附件路径可见 + 历史投影里根本没有附件（第二轮，前一版没解决）
+
+- 用户复述（关键澄清）：**不是气泡里没有附件行，是看不到文件路径、也没有任何可确认的痕迹**。前一版只补了「附图/文件有行」和「上传中不许发」，这次是另一条更深的根因。
+- **根因三（真正的主因）**：`projectHistory` 只读 `row.text`，但 `session.resume` 之外的通道给的是 `row.content`… 最终定案是更糟的一条：**`session.resume` 的 `messages` 与 REST `/api/sessions/{id}/messages` 都是显示投影**，`tui_gateway/session_history.py` 把 user 行正文重写成用户打的字，`@file:` / `@image:` 行一条不留。库里真正的原始行（`messages.content`，`active=0`，681 字节，含 `@file:attachments/reference.psd` 与文件类型说明）不在任何客户端可见投影里。实测：同一条消息在 REST 里 382 字节纯文本、`hasFile=false`；`session.resume` 返回的 user 行只有 `role/text/timestamp/row_id`，`text` 里没有 `@file:`。**所以重开的会话无法从后端恢复附件**，前一版在 e2e 里看到「附件回来」是因为那次是同一页面内的 live 快照。
+- 修法一（收据）：新增 `core/receipts.ts`，`controller` 在 `prompt.submit` 拿到 `user_row_id` 后把本轮的 `MessageAttachment[]` 写进 `localStorage`（键 `hermes-bubbles-attachments:<profile>:<storedId>`，按 rowId 索引、上限 200 条、`blob:` 预览不持久化），`openStoredSession` 读回并经 `bindSnapshot({receipts})` → `timelineFromSnapshot` → `projectHistory(messages, now, receipts)` 按 `row_id` 补附件行（行上已有 refs 时不覆盖）。存储经 `setReceiptStore()` 注入，controller 与 core 仍不碰 `window`。
+- 修法二（路径可见）：`MessageAttachment` 新增 `path`；`messageAttachments()` 快照带上它，`refAttachment()` 从 `@file:` 值推出它。非图片附件在名字下一行画路径（`data-hb="attachment-path"`，`user-select: text` 可复制，长路径左侧省略因为尾部才是辨识信息）。实测发送后立刻可见完整绝对路径 `C:\Users\Naimio\AppData\Local\hermes\attachments\probe-notes-6.txt`；重开会话后同一行仍在（路径回落为收据里的相对形式 `attachments/probe-notes-6.txt`）。
+- 修法三：`projectHistory` 的正文改读 `rowText(row)`（`text` → `content` → 多模态 text parts），因为 REST 形状没有 `text`，原来整行会被当空串丢掉。
+- 已知边界（必须记住）：① 收据只存在于写它的浏览器 + profile，换浏览器或清缓存就没了；② **本次修复之前发出的消息没有收据，不会凭空恢复**——用户那条 `20261114_113148_6e2d28` 里的 reference.psd 就属于这一类，只能确认「当时确实传上去了」（state.db 原始行里有 `@file:attachments/reference.psd`），重开看不到附件行是历史数据缺失，不是渲染 bug。
+- 验收：`tsc` 干净；`vitest` **715 passed / 34 文件**（新增 `receipts.test.ts` 11 条：键作用域、round-trip、畸形值、无 storage、blob 不持久化、按 rowId 替换、上限按 rowId 剔除、空写忽略、merge 的三种情形；`history.test.ts` 新增 REST 形状 4 条）；`audit-classes` 283/283；真页面（回环 9121，跑完已 kill）验证：发送后附件行 1 + 路径正确，重载页面重开会话后附件行仍在、路径仍在。
+- 遗留：图片的 `blob:` 预览不跨重载（这是有意为之，收据里剔除），重开后图片走 `/api/media` 按绝对路径取回像素；收据之前的老消息无解，除非后端提供保留 `@file:` 的读取通道。
+
 ## 2026-11-13 16:50 · hermes · 附件可视反馈：上传中不许发、图片重开会话能恢复
 
 - 需求（用户原话）：添加附件发送后，消息里完全不显示附件信息（即使添加成功），希望有可视的反馈。

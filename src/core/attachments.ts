@@ -50,6 +50,16 @@ export interface MessageAttachment {
   preview?: string;
   /** The `@file:` / `@image:` reference the backend staged (files only). */
   ref?: string;
+  /**
+   * The host path the backend reported for this file, shown to the user.
+   *
+   * The bubble is the only place a sent attachment is ever visible again, and a
+   * reference the user cannot read is a reference they cannot verify — so the
+   * line under the name says WHERE the bytes went, not just what they were
+   * called. Empty for an image (the gateway queues those internally and reports
+   * no path) and for a stored row whose reference is workspace-relative.
+   */
+  path?: string;
 }
 
 /** Which RPC carries which kind. */
@@ -76,6 +86,7 @@ export function messageAttachments(queue: readonly Attachment[]): MessageAttachm
       size: item.size,
       preview: item.previewUrl,
       ref: item.refText,
+      path: item.path,
     }));
 }
 
@@ -142,7 +153,14 @@ function unquoteRef(raw: string): string {
 
 function refAttachment(kind: AttachmentKind, value: string): MessageAttachment {
   const name = value.split(/[\\/]/).pop() || value;
-  return { kind, name, ref: `@${kind === "image" ? "image" : "file"}:${value}` };
+  // A stored `@file:` value is workspace-relative; the bubble shows it as-is,
+  // because that is the only place the row names the file at all.
+  return {
+    kind,
+    name,
+    ref: `@${kind === "image" ? "image" : "file"}:${value}`,
+    path: value,
+  };
 }
 
 /**

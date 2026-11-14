@@ -167,7 +167,8 @@ describe("a sent message carries its attachments", () => {
       make("d", { kind: "file", name: "notes.txt", refText: "@file:notes.txt" }),
     ];
     expect(messageAttachments(queue)).toEqual([
-      { kind: "image", name: "shot.png", size: 2048, preview: "blob:1", ref: undefined },
+      // `path` rides along: the bubble prints it so a sent file can be located.
+      { kind: "image", name: "shot.png", size: 2048, preview: "blob:1", ref: undefined, path: undefined },
       { kind: "file", name: "notes.txt", size: undefined, preview: undefined, ref: "@file:notes.txt" },
     ]);
   });
@@ -178,7 +179,12 @@ describe("a sent message carries its attachments", () => {
     const split = splitAttachmentRefs("what is this\n\n@image:/home/u/.hermes/images/upload_ab12.png");
     expect(split.text).toBe("what is this");
     expect(split.refs).toEqual([
-      { kind: "image", name: "upload_ab12.png", ref: "@image:/home/u/.hermes/images/upload_ab12.png" },
+      {
+        kind: "image",
+        name: "upload_ab12.png",
+        ref: "@image:/home/u/.hermes/images/upload_ab12.png",
+        path: "/home/u/.hermes/images/upload_ab12.png",
+      },
     ]);
   });
 
@@ -209,7 +215,12 @@ describe("a sent message carries its attachments", () => {
   it("unquotes a ref value that needed quoting", () => {
     const split = splitAttachmentRefs('look\n@file:"my notes/todo.md"');
     expect(split.text).toBe("look");
-    expect(split.refs[0]).toMatchObject({ kind: "file", name: "todo.md", ref: "@file:my notes/todo.md" });
+    expect(split.refs[0]).toMatchObject({
+      kind: "file",
+      name: "todo.md",
+      ref: "@file:my notes/todo.md",
+      path: "my notes/todo.md",
+    });
   });
 
   it("leaves a message with no refs exactly as it was", () => {

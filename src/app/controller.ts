@@ -47,6 +47,7 @@ import {
   type MultiState,
 } from "../core/sessions";
 import { parseCommandInput, parseDispatch, type DispatchResult } from "../core/slash";
+import { readReceipts, writeReceipt, type ReceiptStorage } from "../core/receipts";
 import type { TurnNotice } from "../core/notify";
 import type { TimelineItem } from "../core/types";
 import { createCwdParams, type WorkspacesPayload } from "../core/workspaces";
@@ -80,6 +81,17 @@ export interface ControllerOptions {
   initialWorkspace?: string;
   /** Persist a workspace pick (the page backs this with localStorage). */
   persistWorkspace?: (cwd: string) => void;
+  /**
+   * Where attachment receipts live (the page passes `localStorage`).
+   *
+   * A send's attachments are recorded here because NO history projection the
+   * gateway offers keeps them: `session.resume` and the REST messages route
+   * both return the display projection, which rewrites a user row to the typed
+   * text and drops every `@file:` / `@image:` line.
+   */
+  receiptStore?: ReceiptStorage | null;
+  /** Profile scope for receipt keys; absent means the default profile. */
+  profile?: string | null;
 }
 
 /** Server→client requests this page renders. Anything else is answered `-32601`. */
@@ -137,6 +149,26 @@ export class ChatController {
   private http: ((path: string, init: RequestInit) => Promise<unknown>) | null = null;
   /** Storage sink for workspace picks; absent means "this document only". */
   private persistWorkspace: ((cwd: string) => void) | null = null;
+  /**
+   * Where the attachment receipts live (the page passes `localStorage`).
+   *
+   * Injected rather than reached for directly: `core/` and the controller must
+   * stay free of `window` so the send/resume paths stay testable (铁律 1).
+   */
+  private receiptStore: ReceiptStorage | null = null;
+  /** Profile whose receipts and storage keys apply; absent means the default one. */
+  private profileName: string | null = null;
+
+  /** Point the controller at a storage sink and a profile scope for receipts. */
+  setReceiptStore(store: ReceiptStorage | null, profile?: string | null): void {
+    this.receiptStore = store;
+    this.profileName = profile ?? null;
+  }
+
+  /** The stored session id behind a live runtime id, when the tab knows it. */
+  private storedIdFor(runtimeId: string): string | null {
+    return this.state.tabs.find((tab) => tab.runtimeId === runtimeId)?.storedId ?? null;
+  }
 
   setHttpFetcher(fn: ((path: string, init: RequestInit) => Promise<unknown>) | null): void {
     this.http = fn;
@@ -148,9 +180,16 @@ export class ChatController {
     this.locale = locale;
   }
 
+  /** The receipt storage, or null when the page could not provide one. */
+  private receipts(): ReceiptStorage | null {
+    return this.receiptStore;
+  }
+
   constructor(options: ControllerOptions) {
     this.cardSink = options.onServerRequest ?? null;
     this.persistWorkspace = options.persistWorkspace ?? null;
+    this.receiptStore = options.receiptStore ?? null;
+    this.profileName = options.profile ?? null;
     this.state = { ...emptyMultiState, workspace: (options.initialWorkspace ?? "").trim() };
     this.client = new GatewayClient({
       urlProvider: options.urlProvider,
@@ -439,7 +478,17 @@ export class ChatController {
         session_id: storedId,
         omit_messages: false,
       });
-      this.setState(bindSnapshot(this.state, key, snapshot as never, { connected: this.connection === "open" }));
+      // Re-attach the receipts written at send time: `session.resume` returns the
+      // DISPLAY projection, which re-writes a user row's body to the typed text
+      // and drops every `@file:` / `@image:` line, so the attachment rows would
+      // otherwise be gone from a reopened transcript.
+      const receipts = readReceipts(this.receipts(), storedId, this.profileName);
+      this.setState(
+        bindSnapshot(this.state, key, snapshot as never, {
+          connected: this.connection === "open",
+          receipts,
+        }),
+      );
     } catch (error) {
       this.setState(this.markError(key, error));
     }
@@ -676,6 +725,15 @@ export class ChatController {
       text: message,
     });
     this.setState(ackUserInActive(this.state, result?.user_row_id));
+
+    // Record what this turn carried BEFORE anything can drop it. Every history
+    // projection the gateway offers strips the `@file:` / `@image:` lines, so a
+    // reopened session has no way back to its attachments — this receipt is the
+    // only record that survives, keyed by the row the backend just acked.
+    if (attachments.length && typeof result?.user_row_id === "number") {
+      const sessionId = this.storedIdFor(runtimeId) ?? runtimeId;
+      writeReceipt(this.receipts(), sessionId, result.user_row_id, attachments, this.profileName);
+    }
 
     // Tell the user what the backend did with a mid-turn message: without this
     // the text just sits in the transcript and looks ignored until the turn ends.
