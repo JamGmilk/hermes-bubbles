@@ -156,7 +156,11 @@
 
 `SessionListRow`: `id`（stored id）、`resolved_id`、`title`、`preview`、`started_at`（unix 秒）、`message_count`、`source`。
 
-**`source` 必须看。** 服务端只丢掉 `INTERNAL_LISTING_SOURCES`（`kanban` / `tool` / `oneshot`），`cron` 不在其中——定时任务的每轮执行都是一个普通的 `cron` 行，会原样出现在这个列表里，`title` 为空。仪表盘侧栏的做法是客户端再分一次段（`AUTOMATION_SESSION_SOURCES`：上面的三个加 `cron` / `api_server` / `acp` / `hermes_flow` / `vulcan_delegate` / `webhook`），对话段显示它们之外的，自动化单独一段。本插件没有自动化段，所以按同一张表过滤（`core/listing.ts`），并且**先超量取再过滤**：过滤发生在网关分页之后，只取 `limit` 条会让 cron 行占满整页。
+**`source` 必须看，而且必须在 SQL 里过滤。** 服务端只丢掉 `INTERNAL_LISTING_SOURCES`（`kanban` / `tool` / `oneshot`），`cron` 不在其中——定时任务的每轮执行都是一个普通的 `cron` 行，会原样出现在这个列表里，`title` 为空。仪表盘侧栏的做法是客户端再分一次段（`AUTOMATION_SESSION_SOURCES`：上面的三个加 `cron` / `api_server` / `acp` / `hermes_flow` / `vulcan_delegate` / `webhook`），对话段显示它们之外的，自动化单独一段。
+
+**本插件的 Recent 列表走 REST，不走这个 RPC。** 曾经的写法是 RPC 超量取 `limit * 3`（上限 200）再客户端过滤，这有个静默截断：`limit` 40 只取到 120 行网关页，一个六分钟一次的轮询任务半天就把 120 行填满，于是「最近」只剩三条比闸门新的对话，而库里实际有 549 条。`GET /api/sessions?exclude_sources=<逗号分隔>&order=recent&archived=exclude&limit=100` 把排除放进 WHERE，分页之前生效，与仪表盘侧栏同一条路由（见下节）。RPC 那条只留作兜底（没有 REST 传输、或宿主拒绝该参数时）。
+
+`GET /api/sessions` 的 `limit` 上限是 **100**（`le=100`，超出回 422），`order` 只认 `created` / `recent`，`archived` 只认 `exclude` / `only` / `include`。行里 `started_at` 同样是秒，`preview` / `message_count` / `source` 都在。
 
 `started_at` 是**秒**。这里有一个已经踩过的坑：`SDK.utils.timeAgo` 收的也是秒（`Date.now() / 1000 - ts`），早期代码把它乘了 1000 再传进去，delta 变成 -1.79e12，于是历史列表里每一行都显示 "just now"。格式化统一走 `core/reltime.ts`（纯函数、有单测），不要再用宿主那个。
 

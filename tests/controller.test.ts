@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ChatController, type ServerRequestCard } from "../src/app/controller";
+import { AUTOMATION_SESSION_SOURCES } from "../src/core/listing";
 import { messagesFor } from "../src/core/i18n";
 import type { TurnNotice } from "../src/core/notify";
 import { activeTimeline, timelineOf } from "../src/core/sessions";
@@ -937,9 +938,10 @@ describe("stored-session management", () => {
   }
 
   it("lists conversations only, over-fetching so automation rows cannot eat the page", async () => {
-    // `session.list` returns cron runs like any other row (only kanban / tool /
-    // oneshot are dropped server-side), so the client is where a polling job
-    // stops showing up as a new untitled conversation on every tick.
+    // Fallback path (no REST transport). `session.list` returns cron runs like
+    // any other row (only kanban / tool / oneshot are dropped server-side), so
+    // the client is where a polling job stops showing up as a new untitled
+    // conversation on every tick.
     const { controller, socket } = await connectAndOpen();
     const rows = [
       { id: "chat-1", title: "real work", preview: "", started_at: 300, message_count: 9, source: "desktop" },
@@ -953,13 +955,68 @@ describe("stored-session management", () => {
     const result = await listed;
 
     expect(result.map((row) => row.id)).toEqual(["chat-1", "chat-2"]);
-    // The request must ask for more than it returns: filtering happens after the
-    // gateway pages, so asking for exactly 2 would return nothing on a page of
-    // two cron rows.
+    // The request must ask for more than it returns: on this path filtering
+    // happens after the gateway pages.
     const call = socket.frames().find((f) => f.method === "session.list") as
       | { params?: { limit?: number } }
       | undefined;
     expect(call?.params?.limit).toBe(6);
+  });
+
+  it("excludes automation sources in SQL over REST, so old conversations survive", async () => {
+    // The regression this guards: over-fetching a *mixed* gateway page and
+    // filtering it client-side truncates history as soon as a polling job fills
+    // the window. On the real store, 120 gateway rows covered half a day and the
+    // Recent list came back with three conversations while 549 existed.
+    const { controller, socket } = await connectAndOpen();
+    const paths: string[] = [];
+    controller.setHttpFetcher((path) => {
+      paths.push(path);
+      return Promise.resolve({
+        sessions: [
+          { id: "old-chat", title: "a month of work", preview: "", started_at: 10, message_count: 40, source: "desktop" },
+        ],
+      });
+    });
+
+    const rows = await controller.listSessions(40);
+
+    expect(rows.map((row) => row.id)).toEqual(["old-chat"]);
+    const first = paths[0] ?? "";
+    const query = new URLSearchParams(first.split("?")[1] ?? "");
+    expect(first.startsWith("/api/sessions?")).toBe(true);
+    expect(query.get("exclude_sources")).toBe(AUTOMATION_SESSION_SOURCES.join(","));
+    expect(query.get("order")).toBe("recent");
+    expect(query.get("archived")).toBe("exclude");
+    expect(query.get("limit")).toBe("40");
+    // The gateway must not be paged at all when the store answered: that
+    // over-fetch is the whole bug.
+    expect(socket.frames().some((f) => f.method === "session.list")).toBe(false);
+  });
+
+  it("falls back to the gateway when the REST list refuses", async () => {
+    // A host without the route (or with a stricter limit) must still show
+    // history; an empty panel would read as "your sessions are gone".
+    const { controller, socket } = await connectAndOpen();
+    controller.setHttpFetcher(() => Promise.reject(new Error("422 Unprocessable Entity")));
+    const listed = controller.listSessions(1);
+    await tick();
+    socket.replyTo("session.list", {
+      sessions: [{ id: "chat-1", title: "", preview: "", started_at: 1, message_count: 1, source: "desktop" }],
+    });
+    const rows = await listed;
+    expect(rows.map((row) => row.id)).toEqual(["chat-1"]);
+  });
+
+  it("never asks the REST list for more than its 100-row page", async () => {
+    const { controller } = await connectAndOpen();
+    const paths: string[] = [];
+    controller.setHttpFetcher((path) => {
+      paths.push(path);
+      return Promise.resolve({ sessions: [] });
+    });
+    await controller.listSessions(200);
+    expect(new URLSearchParams((paths[0] ?? "").split("?")[1] ?? "").get("limit")).toBe("100");
   });
 
   it("never asks the gateway for more than the 200-row ceiling", async () => {

@@ -3044,24 +3044,69 @@ ${body}`;
     /**
      * Stored sessions for the sidebar: human conversations only.
      *
-     * Automation rows (`cron` above all) are filtered out client-side, because
-     * `session.list` does not drop them (see `core/listing.ts`): a five-minute
-     * polling job otherwise adds one untitled conversation to the panel every
-     * five minutes, which is what a scheduled job is not.
+     * Automation rows (`cron` above all) are filtered out, because `session.list`
+     * does not drop them (see `core/listing.ts`): a five-minute polling job
+     * otherwise adds one untitled conversation to the panel every five minutes,
+     * which is what a scheduled job is not.
      *
-     * The over-fetch is the point of `limit * 3`: rows are removed AFTER the
-     * gateway pages, so asking for exactly `limit` would let machinery eat the
-     * visible slots (on this machine roughly a third of a 45-row page).
+     * **The exclusion has to happen server-side, in SQL.** An earlier version
+     * filtered the client list after over-fetching (`limit * 3`) over
+     * `session.list` — and that quietly truncated the panel: a `limit` of 40 asked
+     * for 120 gateway rows, one polling job at six-minute intervals filled all 120
+     * within half a day, and the Recent list collapsed to the three conversations
+     * newer than the gate. The store had 549. `GET /api/sessions` takes
+     * `exclude_sources` and applies it in the WHERE clause, before LIMIT/OFFSET,
+     * which is exactly what the dashboard's own sidebar uses. That is the primary
+     * path; the RPC over-fetch below stays as the fallback for a host too old to
+     * know the parameter or a page with no REST transport.
      *
      * `includeAutomation` is for callers looking a row up BY ID rather than
      * listing for a human — the delete confirmation. Filtering there would narrow
-     * the search and report "gone" for a row that is merely automation-sourced.
+     * the search and report "gone" for a row that is merely automation-sourced,
+     * so that path takes the plain gateway page.
      */
-    async listSessions(limit = 40, options = {}) {
+    async listSessions(limit = 100, options = {}) {
+      if (!options.includeAutomation) {
+        const scoped = await this.listRecentViaRest(limit);
+        if (scoped) return scoped;
+      }
       const asked = options.includeAutomation ? limit : limit * 3;
-      const result = await this.rpc("session.list", { limit: Math.min(Math.max(1, Math.floor(asked)), 200) });
+      const result = await this.rpc("session.list", {
+        limit: Math.min(Math.max(1, Math.floor(asked)), 200)
+      });
       const rows = result.sessions ?? [];
       return options.includeAutomation ? rows : recentSessions(rows, limit);
+    }
+    /**
+     * The Recent list through REST, with automation sources excluded in SQL.
+     *
+     * `null` (not an empty list) means "this route could not answer" — no REST
+     * transport, or a host that refuses the request — so the caller falls back to
+     * the gateway instead of rendering an empty history as the truth.
+     *
+     * The page size is clamped to 100: `/api/sessions` answers 422 above that, and
+     * a refused request would silently demote every load to the gateway path.
+     */
+    async listRecentViaRest(limit) {
+      if (!this.http) return null;
+      const page = Math.min(Math.max(1, Math.floor(limit)), 100);
+      const query = new URLSearchParams({
+        limit: String(page),
+        offset: "0",
+        order: "recent",
+        archived: "exclude",
+        exclude_sources: AUTOMATION_SESSION_SOURCES.join(",")
+      });
+      if (this.profileName) query.set("profile", this.profileName);
+      try {
+        const payload = await this.fetchJSON(
+          `/api/sessions?${query.toString()}`,
+          { method: "GET" }
+        );
+        return recentSessions(payload?.sessions ?? [], page);
+      } catch {
+        return null;
+      }
     }
     /**
      * Read a stored session's transcript as a context block.

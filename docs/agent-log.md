@@ -2,6 +2,16 @@
 
 Hermes 与 OpenCode 共用。开工先读最近 5 条，收工在「当前占用」下方追加一条。
 
+## 2026-11-15 18:40 · hermes · 历史面板「稍早的会话全不显示」——客户端过滤把历史截断了
+
+- 用户报障：Recent 一栏稍微早一点的会话全都不显示，没有归档，就是不出现。
+- **根因**：上一轮（`61bf8af`）为挡掉定时任务会话，改成 RPC `session.list` 超量取 `limit*3`（默认 40 → 120 行，上限 200）再客户端过滤。过滤发生在**网关分页之后**，于是那个六分钟一次的轮询任务把这 120 行填满，页里只剩比闸门新的 3 条对话。实测本机 state.db：1141 行里 549 条是对话，但取最新 120 行只覆盖到当天 06:31、过滤后 3 条。这不是「更早的没显示」，是**整段历史被截断**。
+- 修法：Recent 改走 REST `GET /api/sessions?exclude_sources=<AUTOMATION_SESSION_SOURCES>&order=recent&archived=exclude&limit=100`——仪表盘侧栏用的同一条路由，排除进 WHERE、分页前生效。实测 `limit=100` 覆盖到 11-03（252 条对话里 100 条）。RPC 那条留作兜底（无 REST 传输 / 宿主拒绝时），`includeAutomation` 的删除确认路径仍走网关原页（不过滤、不超量取）。`limit` 上限 100 是后端 `le=100`，超了回 422，所以 `listRecentViaRest` 自己 clamp，调用方默认也调到 100。
+- 新增测试：REST 路径断言 query 的 `exclude_sources`/`order`/`archived`/`limit` 且**不碰网关**；REST 拒绝时回落网关；`limit=200` 请求被 clamp 到 100。`probe-history-live.mjs` 补种 200 条六分钟间隔的 cron 洪水行，模拟真实回归条件。
+- 验收：`tsc` 干净；`vitest` **718 passed / 34 文件**；`audit-classes` 283/283；直接调用后端 `get_sessions(...)` 确认 100 行覆盖到 11-03。真页面未跑——本机 9119 现在走 PUBLIC BIND 认证墙，临时实例 `hermes dashboard` 起不来（`hermes pm` 依赖状态被一次中断的 update 卡住：`cannot import name 'ArgsKwargs' from pydantic_core`，另报 `an update is still running`）。
+- 临时实例起不来这件事本身要处理（`hermes pm repair` 或 `hermes update` 收尾），否则 `verify*.mjs` 全系列跑不了；本轮功能修复不受影响。
+- 起临时实例踩到的两条（下次别再试）：① shell 里带着 `HERMES_DASHBOARD_PUBLIC_URL=https://hermes.naimio.online`（来自 `~/.hermes/.env`），临时实例即使只有 `plugins.enabled` 一条配置也会强制进认证门并拒绝 loopback 绑定——起临时实例必须 `unset HERMES_DASHBOARD_PUBLIC_URL HERMES_DASHBOARD_BASIC_AUTH_*`；② 借用主 checkout 的临时数据根会**自己**同步一份依赖到 `$HERMES_HOME/installs`，把那个目录 junction 到主 `installs` 只会让两边抢同一个 pm 锁（`pm: worker exited without a result`），正确做法是让它自己装（要联网，且本机 pypi 直连会 TLS EOF，得先走代理）。
+
 ## 2026-11-13 12:10 · hermes · 附件路径可见 + 历史投影里根本没有附件（第二轮，前一版没解决）
 
 - 用户复述（关键澄清）：**不是气泡里没有附件行，是看不到文件路径、也没有任何可确认的痕迹**。前一版只补了「附图/文件有行」和「上传中不许发」，这次是另一条更深的根因。

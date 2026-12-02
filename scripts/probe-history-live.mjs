@@ -59,6 +59,13 @@ def add(sid, source, title, age_seconds, message_count=1, preview=""):
     """, (sid, preview or title, started))
 
 add("probe-desktop-3h",  "desktop", "probe three hours old", 3 * 3600)
+# A polling job's flood, newer than every conversation seeded below. This is the
+# regression that emptied the panel: the client used to over-fetch a MIXED page
+# (limit * 3) and filter it there, so once cron rows filled that window every
+# older conversation fell off the end while still being in the store. 200 rows at
+# six-minute intervals covers twenty hours, which is what this machine's job does.
+for i in range(200):
+    add(f"probe-cron-flood-{i}", "cron", f"PROBE-CRON-FLOOD-{i}", 300 + i * 360)
 add("probe-desktop-30h", "desktop", "probe yesterday",       30 * 3600)
 add("probe-desktop-5d",  "desktop", "probe five days old",   5 * 86400)
 # Titled on purpose: the panel must drop these by source, not by "the title
